@@ -126,17 +126,22 @@ The spike test was a copy of each module's Northwind engine test; it is not kept
 
 ## Open points
 
-1. **Types.** The padding needs the result type of every measure: its concept (`typeFamily`), or the type core infers
-   for the expression (`ai.koryki.iql.typing`). Typed NULL spellings exist for decimals and integers
-   (`to_decimal(NULL, p, s)`, `to_integer(NULL)`); text, date, timestamp and boolean were not tried.
+1. **Types.** Done: the padding takes the type of a measure from its concept (`typeFamily`), and for a measure
+   without one from the type core infers for its expression (a probe query through the rewriter and
+   `KQLTranspiler`; a declared concept that disagrees is refused). Typed NULL spellings exist for the seven families
+   (`to_integer`, `to_decimal(NULL, 18, 4)`, `to_text(to_integer(NULL))`, `to_date`, `to_timestamp`, `to_boolean`).
+   Only integer and decimal were run on the dialects; whether `to_decimal(NULL, 18, 4)` changes the declared
+   precision of a DECIMAL result is not checked.
 2. **Dialects.** SQL Server and Snowflake still have to run before anything is promised for them.
-3. **Identity must be reachable.** KQL names only columns the model exposes as attributes. A measure whose table has
-   a primary key column that is not an attribute cannot get a distinct layer. Refuse it, with that reason.
+3. **Identity must be reachable.** Done: a measure whose table has no primary key, or whose key column is not an
+   attribute of the entity, is refused with that reason.
 4. **Not tried:** filters, HAVING, ordering and limit on dialects other than DuckDB; group
-   keys that are expressions (`month(o.order_date)`); raw aggregates mixed
-   with `agg()` in one query (refuse); large data (each layer repeats
-   the whole join tree and does a `DISTINCT`).
-5. **Where the input is parsed.** Done: `KQLReader` parses the query and the rewriter splices the *text* of the
+   keys that are expressions (`month(o.order_date)`, refused for ROLLUP, not tried otherwise); large data (each
+   layer repeats the whole join tree and does a `DISTINCT`); division by zero in a derived measure (left to the
+   database: an error on some dialects, NULL on others). A plain aggregate mixed with `agg()` is refused.
+5. **Not built:** a measure that joins a join (`emp` to `dept` to a further table); the plain form for a measure with
+   joins; a to-many join, which needs an identity of the keys of both tables.
+6. **Where the input is parsed.** Done: `KQLReader` parses the query and the rewriter splices the *text* of the
    source graph, the row filters and the group keys, so what the user wrote is what is copied.
 
 ## The plain form (no layers)
