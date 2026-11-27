@@ -76,6 +76,50 @@ class MeasureCatalogTest {
     }
 
     @Test
+    void aJoinNeedsAnAliasAnEntityAndAVia() {
+        assertTrue(
+                refused(
+                                "{ \"name\": \"n\", \"expression\": \"sum(x.v)\", \"joins\": ["
+                                        + " { \"alias\": \"x\", \"entity\": \"e\" } ] }")
+                        .contains("needs an alias, an entity and a via"));
+    }
+
+    @Test
+    void aJoinAliasIsUsedOnce() {
+        String join = "{ \"alias\": \"x\", \"entity\": \"e\", \"via\": \"v\" }";
+        assertTrue(
+                refused(
+                                "{ \"name\": \"n\", \"expression\": \"sum(x.v)\", \"joins\": ["
+                                        + join
+                                        + ","
+                                        + join
+                                        + "] }")
+                        .contains("'x' is used twice"));
+    }
+
+    @Test
+    void aDerivedMeasureHasNoJoins() {
+        assertTrue(
+                refused(
+                                "{ \"name\": \"n\", \"expression\": \"agg(orders.a) / agg(orders.b)\","
+                                        + " \"joins\": [ { \"alias\": \"x\", \"entity\": \"e\","
+                                        + " \"via\": \"v\" } ] }")
+                        .contains("reads other measures"));
+    }
+
+    @Test
+    void aMeasureWithAWellFormedJoinLoads() {
+        MeasureCatalog catalog =
+                read(
+                        "{ \"name\": \"n\", \"expression\": \"sum(x.v)\", \"joins\": ["
+                                + " { \"alias\": \"x\", \"entity\": \"e\", \"via\": \"v\" } ] }");
+
+        assertEquals(
+                "e",
+                Measures.find(catalog, "orders", "n").orElseThrow().getJoins().get(0).getEntity());
+    }
+
+    @Test
     void aTableWithoutMeasuresHasNone() {
         MeasureCatalog catalog = read("{ \"name\": \"n\", \"expression\": \"count(*)\" }");
 

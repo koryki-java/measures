@@ -217,7 +217,46 @@ expression is then written over their merged columns, in parentheses. The output
 provenance lists every measure it reads (`~`, computed from). Refused: an entity that is not in the
 query or has several aliases, a column or a plain aggregate in the expression, and a derived measure
 reading a derived measure (which is also why there are no cycles). One aggregate over a join of
-several tables is a different feature and not covered.
+several tables is the next section.
+
+## Measures that join
+
+A measure may read columns of a table other than its own, when its rows meet exactly one row of
+that table: an employee has one department. The measure declares the table, and its expression
+names the columns `alias.column`:
+
+```
+emp.sum_sal_dallas
+  expression  sum(case(d.loc = 'DALLAS', sal))
+  joins       [ { alias: d, entity: dept, via: same_department } ]
+```
+
+Every layer of the measure adds the join to its own graph, as an optional link
+(`<layer alias> VIA same_department + dept aggj1_1`), and fetches the columns the expression reads
+next to the identity and the arguments:
+
+```
+aggd1 AS (FIND emp e, e VIA same_owner + pet p, e VIA same_department + dept aggj1_1
+          FETCH DISTINCT e.empno i1, e.job k1, e.sal c1, aggj1_1.loc c2),
+aggm1 AS (FIND aggd1 x FETCH x.k1 k1, sum(case(x.c2 = 'DALLAS', x.c1)) v1)
+```
+
+The identity stays the key of the measure's own table, so the join cannot repeat a row of it: a
+salary is counted once however the query fans out (SCOTT `joined_measure_by_job`, whose query joins
+pets). The joined table need not be in the query, and the query's own alias of it is not touched.
+Two measures that name the same link and entity share one join in a layer.
+
+Refused, each by name: an entity the model does not have; a link that does not lead to one row of
+the entity (`emp` to `pet` is many rows: that is a different shape, see below); an `alias.column`
+for an alias the measure did not declare; a column the entity does not expose as an attribute; a
+derived measure with joins. `MeasureCheck` rejects a join without alias, entity or via, an alias
+used twice, and joins on a derived measure when the catalog is loaded; the rest needs the model and
+is said where the measure is used.
+
+The plain form is never taken for a measure with joins (the layer carries the join). Not covered:
+a join of a join (`emp` to `dept` to its location table), and a to-many join, which would need an
+identity made of the keys of both tables (a composite one) and a count of each row of the measure's
+table, not of the joined rows. Both are refused at present, not guessed.
 
 ## What the first version refuses
 

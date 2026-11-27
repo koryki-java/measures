@@ -23,11 +23,13 @@ import ai.koryki.catalog.types.ConceptResolver;
 import ai.koryki.catalog.types.TypeDescriptorParser;
 import ai.koryki.measure.catalog.Measure;
 import ai.koryki.measure.catalog.MeasureCatalog;
+import ai.koryki.measure.catalog.MeasureJoin;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * Whether the measures fit the schema they are kept beside. What can be said about a measure
@@ -43,6 +45,9 @@ import java.util.Set;
  * has none, where it can say so in the words of the query.
  */
 public final class MeasureCheck {
+
+    /** A call of {@code agg()}: the sign of a derived measure, as the rewriter detects it. */
+    private static final Pattern DERIVED = Pattern.compile("(?<![a-z_0-9])agg\\s*\\(");
 
     private MeasureCheck() {}
 
@@ -87,8 +92,41 @@ public final class MeasureCheck {
             if (measure.getExpression() == null || measure.getExpression().isBlank()) {
                 throw new IllegalArgumentException(where + ": it has no expression");
             }
+            joins(measure, where);
             concept(schema, table, measure, where);
         }
+    }
+
+    /**
+     * What can be said about the joins of a measure without the model: each names an alias, an
+     * entity and a link, an alias is used once, and a derived measure (one that reads {@code
+     * agg()}) has no columns to read, so no joins. That the entity and the link exist, and that the
+     * link leads to one row, is decided where the model is at hand: the rewriter says so when the
+     * measure is used.
+     */
+    private static void joins(Measure measure, String where) {
+        if (measure.getJoins() == null || measure.getJoins().isEmpty()) {
+            return;
+        }
+        if (DERIVED.matcher(measure.getExpression()).find()) {
+            throw new IllegalArgumentException(
+                    where + ": a measure that reads other measures has no columns, so no joins");
+        }
+        Set<String> aliases = new HashSet<>();
+        for (MeasureJoin join : measure.getJoins()) {
+            if (blank(join.getAlias()) || blank(join.getEntity()) || blank(join.getVia())) {
+                throw new IllegalArgumentException(
+                        where + ": a join needs an alias, an entity and a via");
+            }
+            if (!aliases.add(join.getAlias())) {
+                throw new IllegalArgumentException(
+                        where + ": the join alias '" + join.getAlias() + "' is used twice");
+            }
+        }
+    }
+
+    private static boolean blank(String value) {
+        return value == null || value.isBlank();
     }
 
     private static void concept(Schema schema, Table table, Measure measure, String where) {
