@@ -170,6 +170,18 @@ class AggRewriterFixturesTest extends FixturesTest {
         AggRewriter r = withDerived("to_double(agg(emp.sum_sal)) / agg(dept.dept_count)");
         var none = r.rewrite("FIND emp e FETCH agg(e.sal_per_dept) x");
         org.junit.jupiter.api.Assertions.assertFalse(none.ok());
+        org.junit.jupiter.api.Assertions.assertTrue(
+                none.violations().toString().contains("must read 'dept' too"),
+                none.violations().toString());
+        // through a block that does not read the table: the same, with the way out in the text
+        var block =
+                r.rewrite(
+                        "WITH a AS (FIND emp e FETCH e.deptno deptno, e.sal_per_dept x)"
+                                + " FIND a u FETCH u.deptno deptno, agg(u.x) x");
+        org.junit.jupiter.api.Assertions.assertFalse(block.ok());
+        org.junit.jupiter.api.Assertions.assertTrue(
+                block.violations().toString().contains("the block must read 'dept' too"),
+                block.violations().toString());
     }
 
     private AggRewriter withJoinMeasure(String expression, String via, String entity) {
@@ -524,5 +536,20 @@ class AggRewriterFixturesTest extends FixturesTest {
         // both expanded, the block gone: not one select kept and the other expanded
         org.junit.jupiter.api.Assertions.assertFalse(rw.kql().contains("WITH"), rw.kql());
         org.junit.jupiter.api.Assertions.assertFalse(rw.kql().contains("FIND a "), rw.kql());
+    }
+
+    @Test
+    void aDerivedMeasurePassesThroughABlockThatReadsItsTables() {
+        AggRewriter r = withDerived("to_double(agg(emp.sum_sal)) / agg(dept.dept_count)");
+        sameRowsAsPlainQuery(
+                r,
+                "WITH a AS (FIND emp e, e VIA same_department dept d"
+                        + " FETCH e.deptno deptno, e.sal_per_dept x)"
+                        + " FIND a u FETCH u.deptno deptno ASC, agg(u.x) x",
+                // the measure read directly over the same graph
+                r.rewrite(
+                                "FIND emp e, e VIA same_department dept d"
+                                        + " FETCH e.deptno deptno ASC, agg(e.sal_per_dept) x")
+                        .kql());
     }
 }

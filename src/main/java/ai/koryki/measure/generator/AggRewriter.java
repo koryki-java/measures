@@ -861,7 +861,11 @@ public final class AggRewriter {
                                     + (aliases.isEmpty() ? "no" : "several")
                                     + " alias of '"
                                     + entity
-                                    + "'");
+                                    + "': a derived measure needs one source of each table it"
+                                    + " reads in the query that evaluates it; when the measure"
+                                    + " comes through a block, the block must read '"
+                                    + entity
+                                    + "' too");
                 }
                 Measure leaf = lookup(aliases.get(0), f.name.getText());
                 if (isDerived(leaf)) {
