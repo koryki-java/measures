@@ -95,8 +95,7 @@ with two plain truth queries (all 21 countries, tolerance 1e-3). Run once, 2026-
 |---|---|
 | DuckDB | equal (earlier runs) |
 | PostgreSQL 17, MariaDB 11.8, Oracle Free, Trino, SQLite | **equal**, 21 of 21 rows, no mismatch |
-| SQL Server | **not run**: the host is unreachable from here, the test skipped |
-| Snowflake | **not run**: cloud account, excluded |
+| SQL Server, Snowflake | not run then; see *The corpus on every dialect* below |
 
 `AggRewriter` output (7 queries: two tables with a fan-out join, shared layer with count and avg, a filter on another
 table, HAVING with sort and limit, `agg(a) / agg(b)`, a measure with its own `case`, no group key) was run on each
@@ -106,8 +105,7 @@ dialect through the core Northwind engine and compared with the DuckDB result, r
 | Dialect | AggRewriter output |
 |---|---|
 | PostgreSQL 17, MariaDB 11.8, Oracle Free, Trino, SQLite | **equal** on all 7 queries |
-| SQL Server | **not run**: host unreachable, test skipped |
-| Snowflake | **not run**: cloud account, excluded |
+| SQL Server, Snowflake | not run then; see *The corpus on every dialect* below |
 
 Typed NULL padding with `to_integer(NULL)` and `to_decimal(NULL, 18, 4)` renders and runs on all six (text: see ROLLUP).
 The spike test was a copy of each module's Northwind engine test; it is not kept.
@@ -132,7 +130,8 @@ The spike test was a copy of each module's Northwind engine test; it is not kept
    (`to_integer`, `to_decimal(NULL, 18, 4)`, `to_text(to_integer(NULL))`, `to_date`, `to_timestamp`, `to_boolean`).
    Only integer and decimal were run on the dialects; whether `to_decimal(NULL, 18, 4)` changes the declared
    precision of a DECIMAL result is not checked.
-2. **Dialects.** SQL Server and Snowflake still have to run before anything is promised for them.
+2. **Dialects.** SQL Server and Snowflake ran the Northwind corpus on 2026-11-28 (below). Derived and joined measures
+   have run on DuckDB only: the SCOTT and TPC-DS corpora have no harness on the other dialects.
 3. **Identity must be reachable.** Done: a measure whose table has no primary key, or whose key column is not an
    attribute of the entity, is refused with that reason.
 4. **Not tried:** filters, HAVING, ordering and limit on dialects other than DuckDB; group
@@ -263,6 +262,22 @@ a join of a join (`emp` to `dept` to its location table), and a to-many join, wh
 identity made of the keys of both tables (a composite one) and a count of each row of the measure's
 table, not of the joined rows. Both are refused at present, not guessed.
 
+## The corpus on every dialect
+
+The rewritten KQL of the Northwind corpus (`expected/kql/measures/rewrite/*.kql`, 14 queries) is run by
+`MeasuresDBEngineTest` of each dialect module of koryki-java/core: rendered to the dialect's SQL, executed on the live
+server, and compared with the stored rows and SQL. Run 2026-11-28 on the live servers, `skipped="0"` checked in
+the result files:
+
+| Dialect | Result |
+|---|---|
+| SQL Server | **14 of 14 pass** |
+| Snowflake | **14 of 14 pass** |
+
+That makes the six dialects of the earlier runs, plus these two, for the Northwind corpus. It covers what that corpus
+has (layers, outer links, ROLLUP, WITH blocks, sub-queries, set operations). The SCOTT and TPC-DS corpora, with the
+derived and the joined measures, are DuckDB only.
+
 ## What the first version refuses
 
 A bracketed query, `FETCH DISTINCT`, a `ROLLUP` over an expression key,
@@ -271,5 +286,6 @@ a plain aggregate next to `agg`, a `FETCH` item that mixes `agg` with a column, 
 measure that is no attribute of the entity, a measure with a result type the padding is not written for (needs a
 concept: INTEGER, DECIMAL, FLOAT, TEXT, DATE, TIMESTAMP, BOOLEAN; a `count` needs none).
 
-Not checked yet: the typed NULLs other than integer and decimal, SQL Server and Snowflake, and the entity-to-table name
+Not checked yet: the typed NULLs other than integer and decimal on the dialects, derived and joined measures on any
+dialect but DuckDB, and the entity-to-table name
 mapping beyond `Entity.table`.
