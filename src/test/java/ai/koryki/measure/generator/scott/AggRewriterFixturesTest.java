@@ -423,4 +423,60 @@ class AggRewriterFixturesTest extends FixturesTest {
                 rw.violations().toString().contains("no column 'nothing'"),
                 rw.violations().toString());
     }
+
+    private void refusedWith(String kql, String part) {
+        var rw = rewriter.rewrite(kql);
+        org.junit.jupiter.api.Assertions.assertFalse(rw.ok(), kql);
+        org.junit.jupiter.api.Assertions.assertTrue(
+                rw.violations().toString().contains(part), rw.violations().toString());
+    }
+
+    @Test
+    void aMeasureColumnOfABlockIsNoValueToFilterOn() {
+        // in a later block
+        refusedWith(
+                "WITH a AS (FIND emp e FETCH e.deptno deptno, e.sum_sal pay),"
+                        + " b AS (FIND a s FILTER s.pay > 3000 FETCH s.deptno deptno, s.pay pay)"
+                        + " FIND b u FETCH u.deptno deptno ASC, agg(u.pay) pay",
+                "is a measure");
+        // in the select that evaluates it
+        refusedWith(
+                "WITH a AS (FIND emp e FETCH e.deptno deptno, e.sum_sal pay)"
+                        + " FIND a u FILTER u.pay > 1 FETCH u.deptno deptno, agg(u.pay) pay",
+                "is a measure");
+    }
+
+    @Test
+    void aBlockWithMeasuresCannotBeLinkedToOtherSources() {
+        refusedWith(
+                "WITH a AS (FIND emp e FETCH e.deptno deptno, e.sum_sal pay)"
+                        + " FIND a u, u [deptno] dept d FETCH d.dname dname ASC, agg(u.pay) pay",
+                "only source");
+    }
+
+    @Test
+    void aBlockThatFansOutKeepsTheMeasureFanOutSafe() {
+        // the block joins pets: a keeping form would count a salary once per pet
+        String blocked =
+                "WITH a AS (FIND emp e, e VIA same_owner + pet p FETCH e.job job,"
+                        + " e.sum_sal pay) FIND a u FETCH u.job job ASC, agg(u.pay) pay";
+        sameRowsAsPlainQuery(rewriter, blocked, "FIND emp e FETCH e.job job ASC, sum(e.sal) pay");
+    }
+
+    @Test
+    void aBlockReadTwiceAndAnAverageAndAnExpressionAroundAgg() {
+        sameRowsAsPlainQuery(
+                rewriter,
+                "WITH a AS (FIND emp e FETCH e.deptno deptno, e.avg_sal av, e.sum_sal pay)"
+                        + " FIND a u FETCH u.deptno deptno ASC, agg(u.av) av, agg(u.pay) * 2 p2",
+                "FIND emp e FETCH e.deptno deptno ASC, avg(to_double(e.sal)) av,"
+                        + " sum(e.sal) * 2 p2");
+        sameRowsAsPlainQuery(
+                rewriter,
+                "WITH a AS (FIND emp e FETCH e.deptno deptno, e.sum_sal pay)"
+                        + " FIND a u FETCH u.deptno deptno, agg(u.pay) pay"
+                        + " UNIONALL FIND a v FETCH v.deptno deptno, agg(v.pay) pay",
+                "FIND emp e FETCH e.deptno deptno, sum(e.sal) pay"
+                        + " UNIONALL FIND emp e FETCH e.deptno deptno, sum(e.sal) pay");
+    }
 }

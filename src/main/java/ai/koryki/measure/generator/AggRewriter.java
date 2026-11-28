@@ -2161,12 +2161,11 @@ public final class AggRewriter {
                 collect(b.filterClause(), KQLParser.FieldContext.class, used);
                 String src = b.source().alias.getText();
                 String col = item.expression().field().name.getText();
-                if (!blocks.containsKey(b.source().name.getText())
-                        && used.stream()
-                                .anyMatch(
-                                        f ->
-                                                src.equals(f.alias.getText())
-                                                        && col.equals(f.name.getText()))) {
+                if (used.stream()
+                        .anyMatch(
+                                f ->
+                                        src.equals(f.alias.getText())
+                                                && col.equals(f.name.getText()))) {
                     return null;
                 }
             }
@@ -2262,13 +2261,14 @@ public final class AggRewriter {
     /** The block a select reads measures of: its one source, with an agg() over its columns. */
     private KQLParser.BlockContext readsBlockMeasure(
             KQLParser.SelectContext sel, Map<String, KQLParser.BlockContext> blocks) {
-        if (sel.source().name == null || !sel.link().isEmpty()) {
+        if (sel.source().name == null) {
             return null;
         }
         var block = blocks.get(sel.source().name.getText());
         if (block == null) {
             return null;
         }
+        boolean linked = !sel.link().isEmpty();
         String alias = sel.source().alias.getText();
         List<KQLParser.FunctionContext> fns = new ArrayList<>();
         collect(sel, KQLParser.FunctionContext.class, fns);
@@ -2279,10 +2279,43 @@ public final class AggRewriter {
             List<KQLParser.FieldContext> fields = new ArrayList<>();
             collect(f, KQLParser.FieldContext.class, fields);
             if (fields.stream().anyMatch(x -> alias.equals(x.alias.getText()))) {
+                if (linked) {
+                    throw new Refusal(
+                            "agg() over a column of block '"
+                                    + sel.source().name.getText()
+                                    + "' needs the block as the only source of the select; it is"
+                                    + " linked to other sources");
+                }
                 return block;
             }
         }
         return null;
+    }
+
+    /** Whether the field is inside an agg() call below {@code root}. */
+    private static boolean insideAgg(ParseTree field, ParseTree root) {
+        for (ParseTree t = field.getParent(); t != null && t != root; t = t.getParent()) {
+            if (t instanceof KQLParser.FunctionContext f && "agg".equals(f.func.getText())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Whether the expression is a bare measure of the entity the block reads. */
+    private boolean holdsMeasure(KQLParser.SelectContext block, KQLParser.ExpressionContext e) {
+        if (e.field() == null
+                || e.getChildCount() != 1
+                || block.source().name == null
+                || !block.source().alias.getText().equals(e.field().alias.getText())) {
+            return false;
+        }
+        var entity = model.getEntity(block.source().name.getText()).orElse(null);
+        if (entity == null) {
+            return false;
+        }
+        String table = entity.getTable() != null ? entity.getTable() : entity.getName();
+        return Measures.find(measures, table, e.field().name.getText()).isPresent();
     }
 
     /** The select with the source and the columns of the block it reads put in. */
@@ -2347,6 +2380,15 @@ public final class AggRewriter {
                                             + "' has no column '"
                                             + f.name.getText()
                                             + "'");
+                        }
+                        if (!insideAgg(f, ctx) && holdsMeasure(b, expr)) {
+                            throw new Refusal(
+                                    "column '"
+                                            + f.name.getText()
+                                            + "' of block '"
+                                            + name
+                                            + "' is a measure: evaluate it with agg(), it cannot be"
+                                            + " used as a value");
                         }
                         boolean simple = expr.field() != null && expr.getChildCount() == 1;
                         String repl = simple ? text(expr) : "(" + text(expr) + ")";
