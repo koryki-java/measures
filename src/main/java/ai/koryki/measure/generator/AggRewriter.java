@@ -1130,9 +1130,6 @@ public final class AggRewriter {
             if (layers.size() != 1 || outer || constantKey) {
                 return false;
             }
-            if (layers.values().stream().anyMatch(l -> !l.joined.isEmpty())) {
-                return false; // the joined tables are the layer's, not the query's
-            }
             String home = layers.values().iterator().next().alias;
             record Edge(String from, String to) {}
             List<Edge> edges = new ArrayList<>();
@@ -1531,6 +1528,20 @@ public final class AggRewriter {
                 List<String> rows,
                 List<KQLParser.Logical_expressionContext> having) {
             StringBuilder sb = new StringBuilder(graph());
+            // the tables a measure joins: each leads to one row (checked in join()), and a LEFT
+            // link keeps the row when it has no partner, so no row is added or lost
+            for (Layer l : layers.values()) {
+                for (Joined j : l.joined.values()) {
+                    sb.append(", ")
+                            .append(j.from())
+                            .append(" VIA ")
+                            .append(j.via())
+                            .append(" + ")
+                            .append(j.entity().getName())
+                            .append(" ")
+                            .append(j.alias());
+                }
+            }
             List<String> conditions = new ArrayList<>(rows);
             for (var part : having) {
                 String text = replaceAggs(part);

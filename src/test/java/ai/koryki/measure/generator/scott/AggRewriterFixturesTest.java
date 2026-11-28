@@ -578,4 +578,24 @@ class AggRewriterFixturesTest extends FixturesTest {
             org.junit.jupiter.api.Assertions.assertFalse(line.toLowerCase().contains("inf"), line);
         }
     }
+
+    @Test
+    void aMeasureThatJoinsIsWrittenWithoutLayersWhenTheQueryCannotFanOut() {
+        AggRewriter r = withJoinMeasure("sum(sal * d.deptno)", "same_department", "dept");
+        // the joined table is a link of the query itself; the rows are those of the layers
+        assertPlainOrLayered(r, "FIND emp e FETCH e.job job ASC, agg(e.sal_x) x", true);
+        assertPlainOrLayered(
+                r,
+                "FIND emp e, e VIA same_department dept dd FETCH dd.dname dname ASC,"
+                        + " agg(e.sal_x) x",
+                true);
+        // a fan-out in the query: the layers
+        assertPlainOrLayered(
+                r, "FIND emp e, e VIA same_owner pet p FETCH e.job job ASC, agg(e.sal_x) x", false);
+        var rw = r.rewrite("FIND emp e FETCH e.job job ASC, agg(e.sal_x) x");
+        org.junit.jupiter.api.Assertions.assertTrue(
+                rw.kql().contains("VIA same_department + dept aggj1_1")
+                        || rw.kql().contains(" + dept aggj1_1"),
+                rw.kql());
+    }
 }

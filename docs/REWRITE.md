@@ -137,8 +137,7 @@ The spike test was a copy of each module's Northwind engine test; it is not kept
 4. **Not tried:** filters, HAVING, ordering and limit on dialects other than DuckDB; large data (each
    layer repeats the whole join tree and does a `DISTINCT`). Division by zero is not the rewriter's: it writes `/` as KQL and core guards the divisor with
    `NULLIF` (NULL on every dialect, `divide_semantics`); `aZeroDivisorGivesNullAsCoreGuardsTheDivision` runs it on DuckDB. A plain aggregate mixed with `agg()` is refused.
-5. **Not built:** the plain form for a measure with joins; a to-many join, which needs an identity of the keys of
-   both tables.
+5. **Not built:** a to-many join, which needs an identity of the keys of both tables.
 6. **Where the input is parsed.** Done: `KQLReader` parses the query and the rewriter splices the *text* of the
    source graph, the row filters and the group keys, so what the user wrote is what is copied.
 
@@ -285,7 +284,11 @@ layer it is a chain of optional links: `<layer alias> VIA same_owner + emp aggj1
 dept aggj1_2`. Northwind `chained_join_measure` (`order_details` to `orders` to `customers`) runs on all seven
 dialects.
 
-The plain form is never taken for a measure with joins (the layer carries the join). Not covered:
+The plain form is also taken for a measure with joins when the query cannot fan out: the tables the measure joins become
+links of the query itself (`<from> VIA <via> + <entity> aggjN_K`, LEFT, each to one row, so no row is added or lost) and
+the measure reads them there. A query with a fan-out keeps the layers, which carry the join. Checked: SCOTT
+`aMeasureThatJoinsIsWrittenWithoutLayersWhenTheQueryCannotFanOut`, Northwind `chained_join_measure` (plain, six
+dialects, same rows as the layers). Not covered:
 a to-many join, which would need an identity made of the keys of both tables (a composite one) and a count of each
 row of the measure's table, not of the joined rows. It is refused at present, not guessed.
 
