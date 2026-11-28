@@ -132,8 +132,8 @@ The spike test was a copy of each module's Northwind engine test; it is not kept
    precision of a DECIMAL result is not checked.
 2. **Dialects.** All seven ran the Northwind corpus on 2026-11-28 (below), the derived and the joined measure
    included. The SCOTT and TPC-DS corpora are DuckDB only: their data is not on the other servers.
-3. **Identity must be reachable.** Done: a measure whose table has no primary key, or whose key column is not an
-   attribute of the entity, is refused with that reason.
+3. **Identity must be reachable.** Done: a measure whose key column is not an attribute of the entity is refused
+   with that reason; a table without a primary key is refused where the layers are needed (it is read in the plain form).
 4. **Not tried:** filters, HAVING, ordering and limit on dialects other than DuckDB; large data (each
    layer repeats the whole join tree and does a `DISTINCT`). Division by zero is not the rewriter's: it writes `/` as KQL and core guards the divisor with
    `NULLIF` (NULL on every dialect, `divide_semantics`); `aZeroDivisorGivesNullAsCoreGuardsTheDivision` runs it on DuckDB. A plain aggregate mixed with `agg()` is refused.
@@ -161,8 +161,8 @@ correct; the plain form is an optimisation, never a different meaning):
 - walking the links away from the measure's alias, each one leads to one row of the other table:
   the columns compared on the far side are a key of it (its primary key, or a unique index over all rows, see `Tables.isKey`), in every relation between the two
   tables (the link a query means is not decided here, so all of them must say so), none of them a
-  range join. A self-join, an alias that is not an entity, and a table without a primary key are
-  never plain.
+  range join. A self-join, an alias that is not an entity, and a far table without a key of the
+  columns compared are never plain.
 
 A table **without a primary key** is read in the plain form (it has no `DISTINCT`, so it needs no identity of its rows) and
 refused where the layers are needed: a link that can repeat its rows, an optional link, `ROLLUP`, measures of several
