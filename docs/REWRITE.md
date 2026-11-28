@@ -130,8 +130,8 @@ The spike test was a copy of each module's Northwind engine test; it is not kept
    (`to_integer`, `to_decimal(NULL, 18, 4)`, `to_text(to_integer(NULL))`, `to_date`, `to_timestamp`, `to_boolean`).
    Only integer and decimal were run on the dialects; whether `to_decimal(NULL, 18, 4)` changes the declared
    precision of a DECIMAL result is not checked.
-2. **Dialects.** SQL Server and Snowflake ran the Northwind corpus on 2026-11-28 (below). Derived and joined measures
-   have run on DuckDB only: the SCOTT and TPC-DS corpora have no harness on the other dialects.
+2. **Dialects.** All seven ran the Northwind corpus on 2026-11-28 (below), the derived and the joined measure
+   included. The SCOTT and TPC-DS corpora are DuckDB only: their data is not on the other servers.
 3. **Identity must be reachable.** Done: a measure whose table has no primary key, or whose key column is not an
    attribute of the entity, is refused with that reason.
 4. **Not tried:** filters, HAVING, ordering and limit on dialects other than DuckDB; group
@@ -275,8 +275,11 @@ the result files:
 | Snowflake | **14 of 14 pass** |
 
 That makes the six dialects of the earlier runs, plus these two, for the Northwind corpus. It covers what that corpus
-has (layers, outer links, ROLLUP, WITH blocks, sub-queries, set operations). The SCOTT and TPC-DS corpora, with the
-derived and the joined measures, are DuckDB only.
+has (layers, outer links, ROLLUP, WITH blocks, sub-queries, set operations). The SCOTT and TPC-DS corpora have their
+data in DuckDB only, so the derived and the joined measures are also in the Northwind corpus (`derived_measure`,
+`joined_measure`: `order_details.revenue_per_order` and `order_details.beverage_revenue`). With these two the corpus is
+16 queries, and all 16 pass on SQL Server, Snowflake, PostgreSQL, MariaDB, Oracle, Trino and SQLite (2026-11-28; the
+rows equal the DuckDB rows).
 
 ## What the first version refuses
 
@@ -286,6 +289,6 @@ a plain aggregate next to `agg`, a `FETCH` item that mixes `agg` with a column, 
 measure that is no attribute of the entity, a measure with a result type the padding is not written for (needs a
 concept: INTEGER, DECIMAL, FLOAT, TEXT, DATE, TIMESTAMP, BOOLEAN; a `count` needs none).
 
-Not checked yet: the typed NULLs other than integer and decimal on the dialects, derived and joined measures on any
+Not checked yet: the typed NULLs other than integer and decimal on the dialects, the SCOTT and TPC-DS corpora on any
 dialect but DuckDB, and the entity-to-table name
 mapping beyond `Entity.table`.
