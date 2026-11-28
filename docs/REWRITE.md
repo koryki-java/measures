@@ -227,7 +227,8 @@ Otherwise the rewriter expands the block as a view: the select takes the block's
 to its own with `AND`, and each `alias.column` becomes the block's fetch expression; the chain is expanded one step at a
 time and blocks nothing reads any more are dropped. Refused, naming the reason: a block that aggregates, is `DISTINCT`,
 has `ROLLUP` or a limit, is a set operation, or has no such column. Positions in a refusal of an expanded query refer to
-the expanded text. `AggRewriter.flat()` always expands, as `layered()` always layers; the fixture tests run both and compare the rows, and the
+the expanded text. A block that more than one select reads is always expanded, for every reader, so the form does not depend on the order of the
+selects. `AggRewriter.flat()` always expands, as `layered()` always layers; the fixture tests run both and compare the rows, and the
 SQL of the flat form is kept next to the other goldens in `expected/duckdb/measures/flatsql` (only for queries where it differs). Checked: Ossie a10 and a13 (one and
 three blocks) on DuckDB; a block with a join and a filter (expanded) in `AggRewriterFixturesTest`.
 

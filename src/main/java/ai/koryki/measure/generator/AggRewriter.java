@@ -1938,6 +1938,25 @@ public final class AggRewriter {
         }
         String text = kql;
         java.util.Set<String> expanded = new java.util.LinkedHashSet<>();
+        // The blocks more than one select reads, as the query was written. Decided once, so that
+        // every reader of such a block gets the same form, whatever the order of the selects.
+        java.util.Set<String> shared = new java.util.HashSet<>();
+        {
+            List<KQLParser.SelectContext> all = new ArrayList<>();
+            collect(parse(text), KQLParser.SelectContext.class, all);
+            java.util.Map<String, Integer> readers = new java.util.HashMap<>();
+            for (var sel : all) {
+                if (sel.source().name != null) {
+                    readers.merge(sel.source().name.getText(), 1, Integer::sum);
+                }
+            }
+            readers.forEach(
+                    (k, v) -> {
+                        if (v > 1) {
+                            shared.add(k);
+                        }
+                    });
+        }
         for (int guard = 0; guard < 200; guard++) {
             KQLParser.QueryContext q = parse(text);
             if (q.WITH() == null) {
@@ -1964,7 +1983,7 @@ public final class AggRewriter {
             if (target == null) {
                 return dropExpanded(text, q, expanded);
             }
-            String kept = keepBlocks ? keepBlocks(text, target, via, blocks, selects) : null;
+            String kept = keepBlocks ? keepBlocks(text, target, via, blocks, shared) : null;
             if (kept != null) {
                 text = kept;
                 continue;
@@ -2023,7 +2042,7 @@ public final class AggRewriter {
             KQLParser.SelectContext target,
             KQLParser.BlockContext via,
             Map<String, KQLParser.BlockContext> blocks,
-            List<KQLParser.SelectContext> selects) {
+            java.util.Set<String> shared) {
         String alias = target.source().alias.getText();
         List<Edit> edits = new ArrayList<>();
         java.util.Set<String> lowered = new java.util.HashSet<>();
@@ -2049,7 +2068,7 @@ public final class AggRewriter {
         }
         for (var f : aggs) {
             String column = f.argument(0).expression().field().name.getText();
-            String fn = traceMeasure(column, via, blocks, selects, target, edits, lowered);
+            String fn = traceMeasure(column, via, blocks, shared, edits, lowered);
             if (fn == null) {
                 return null;
             }
@@ -2114,8 +2133,7 @@ public final class AggRewriter {
             String column,
             KQLParser.BlockContext via,
             Map<String, KQLParser.BlockContext> blocks,
-            List<KQLParser.SelectContext> selects,
-            KQLParser.SelectContext target,
+            java.util.Set<String> shared,
             List<Edit> edits,
             java.util.Set<String> lowered) {
         KQLParser.BlockContext cur = via;
@@ -2130,14 +2148,7 @@ public final class AggRewriter {
             }
             // read by one select only: no other reader may see the value instead of the measure
             String block = cur.ID().getText();
-            long readers =
-                    selects.stream()
-                            .filter(
-                                    x ->
-                                            x.source().name != null
-                                                    && block.equals(x.source().name.getText()))
-                            .count();
-            if (readers != 1) {
+            if (shared.contains(block)) {
                 return null;
             }
             KQLParser.FetchItemContext item = null;

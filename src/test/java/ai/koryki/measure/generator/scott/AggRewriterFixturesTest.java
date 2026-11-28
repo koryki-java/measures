@@ -512,4 +512,17 @@ class AggRewriterFixturesTest extends FixturesTest {
         org.junit.jupiter.api.Assertions.assertFalse(flat.kql().contains("WITH"), flat.kql());
         org.junit.jupiter.api.Assertions.assertEquals(csv(flat.kql()), csv(kept.kql()));
     }
+
+    @Test
+    void everyReaderOfASharedBlockGetsTheSameForm() {
+        String kql =
+                "WITH a AS (FIND emp e FETCH e.deptno deptno, e.sum_sal pay)"
+                        + " FIND a u FETCH u.deptno deptno, agg(u.pay) pay"
+                        + " UNIONALL FIND a v FETCH v.deptno deptno, agg(v.pay) pay";
+        var rw = rewriter.rewrite(kql);
+        org.junit.jupiter.api.Assertions.assertTrue(rw.ok(), () -> "" + rw.violations());
+        // both expanded, the block gone: not one select kept and the other expanded
+        org.junit.jupiter.api.Assertions.assertFalse(rw.kql().contains("WITH"), rw.kql());
+        org.junit.jupiter.api.Assertions.assertFalse(rw.kql().contains("FIND a "), rw.kql());
+    }
 }
