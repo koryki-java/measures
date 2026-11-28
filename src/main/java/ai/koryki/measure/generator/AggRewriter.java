@@ -77,6 +77,7 @@ public final class AggRewriter {
     private final ConceptResolver concepts;
     private final FunctionCatalog functions;
     private final boolean shortcuts;
+    private final boolean keepBlocks;
 
     /** With koryki's standard function catalog: what is an aggregate is decided there. */
     public AggRewriter(Schema schema, Model model, MeasureCatalog measures) {
@@ -89,7 +90,7 @@ public final class AggRewriter {
      */
     public AggRewriter(
             Schema schema, Model model, MeasureCatalog measures, FunctionCatalog functions) {
-        this(schema, model, measures, functions, true);
+        this(schema, model, measures, functions, true, true);
     }
 
     private AggRewriter(
@@ -97,8 +98,10 @@ public final class AggRewriter {
             Model model,
             MeasureCatalog measures,
             FunctionCatalog functions,
-            boolean shortcuts) {
+            boolean shortcuts,
+            boolean keepBlocks) {
         this.shortcuts = shortcuts;
+        this.keepBlocks = keepBlocks;
         this.functions = functions;
         this.schema = schema;
         this.model = model;
@@ -112,7 +115,18 @@ public final class AggRewriter {
      * general form to compare the shortcut against, and the way out should it ever be wrong.
      */
     public AggRewriter layered() {
-        return new AggRewriter(schema, model, measures, functions, false);
+        return new AggRewriter(schema, model, measures, functions, false, keepBlocks);
+    }
+
+    /**
+     * The same rewriter that expands the {@code WITH} blocks a measure passes through into one
+     * query, instead of keeping them. By default the blocks stay, as in Ossie's own expansion, and
+     * the select that evaluates {@code agg()} aggregates their columns; this is the compact form,
+     * and the form every pass-through can be written in (see {@code passThrough}). The two give the
+     * same rows.
+     */
+    public AggRewriter flat() {
+        return new AggRewriter(schema, model, measures, functions, shortcuts, false);
     }
 
     /**
@@ -254,14 +268,14 @@ public final class AggRewriter {
             reservedCharacters(kql);
             int cut = visualizeStart(kql);
             if (cut < 0) {
-                return new Driver(kql).run();
+                return new Driver(passThrough(kql)).run();
             }
             // A VISUALIZE clause is not part of what is rewritten: cut off before, put back after.
             String data = kql.substring(0, cut).stripTrailing();
             if (!AGG.matcher(data).find()) {
                 return Rewritten.unchanged(kql);
             }
-            Rewritten r = new Driver(data).run();
+            Rewritten r = new Driver(passThrough(data)).run();
             return new Rewritten(
                     r.kql() + "\n" + kql.substring(cut),
                     r.columns(),
@@ -410,7 +424,7 @@ public final class AggRewriter {
     }
 
     /** A table joined into a layer for a measure: the alias it has there, and its entity. */
-    private record Joined(String alias, Entity entity, Table table, String via) {}
+    private record Joined(String alias, Entity entity, Table table, String via, String from) {}
 
     /** One measure read through one alias, and its output column {@code vN}. */
     private static final class Use {
@@ -459,12 +473,15 @@ public final class AggRewriter {
         private boolean outer;
         // FETCH ROLLUP: one evaluation per grouping set, the keys dropped from the right.
         private boolean rollup;
+        // FETCH DISTINCT, passed on to the query that reads the blocks
+        private boolean distinct;
         // the query needs no layers: see fanOutFree()
         private boolean direct;
         // a group key that reads no column ('total'): grouped by in the plain form, which some
         // databases refuse (PostgreSQL: non-integer constant in GROUP BY)
         private boolean constantKey;
         private final List<KQLParser.FieldContext> keyFields = new ArrayList<>();
+        private final List<KQLParser.ExpressionContext> keyExprs = new ArrayList<>();
 
         // the names of its blocks, so that several selects of one query do not clash
         private final String prefix;
@@ -509,10 +526,16 @@ public final class AggRewriter {
             if (fetch == null) {
                 throw new Refusal("agg() needs a FETCH clause");
             }
-            if (fetch.DISTINCT() != null) {
-                throw new Refusal("FETCH DISTINCT is not supported with agg() yet");
-            }
             rollup = fetch.ROLLUP() != null;
+            // After the grouping every row differs in its keys, so DISTINCT removes nothing; it
+            // is passed on as written. Not with ROLLUP: a group whose key is NULL can then look
+            // like the total row, and DISTINCT would merge the two.
+            distinct = fetch.DISTINCT() != null;
+            if (distinct && rollup) {
+                throw new Refusal(
+                        "FETCH DISTINCT with ROLLUP is not supported: a total row can equal a group"
+                                + " whose key is NULL");
+            }
 
             // The filter: row predicates go into the layers, predicates on measures become HAVING.
             List<String> rows = new ArrayList<>();
@@ -560,6 +583,7 @@ public final class AggRewriter {
                     }
                     keys.add(copy(e));
                     keyFields.add(e.field() != null && e.getChildCount() == 1 ? e.field() : null);
+                    keyExprs.add(e);
                 }
             }
             for (var h : having) {
@@ -583,9 +607,51 @@ public final class AggRewriter {
             }
             focus = select;
             prepare();
-            direct = shortcuts && !rollup && fanOutFree();
+            boolean correlated = correlated();
+            // The layers are blocks in front of the query that holds the select; they cannot read
+            // an alias of the query around it. A correlated select therefore stays where it is,
+            // in the plain form, or is refused.
+            direct = (shortcuts || correlated) && !rollup && fanOutFree();
+            if (correlated && !direct) {
+                throw new Refusal(
+                        "a sub-query that reads an alias of the query around it (correlated) is"
+                                + " supported only where its measures need no layers: one table"
+                                + " with measures, inner links to one row, no ROLLUP");
+            }
             return new Rewritten(
                     build(items, keyOf, keys, rows, having), columns, List.of(), null, List.of());
+        }
+
+        /**
+         * Whether the select reads an alias it does not declare itself: it is a sub-query that is
+         * correlated to the select around it. Fields of selects nested in it are theirs.
+         */
+        private boolean correlated() {
+            java.util.Set<String> declared = new java.util.HashSet<>();
+            if (select.source().alias != null) {
+                declared.add(select.source().alias.getText());
+            }
+            for (var link : select.link()) {
+                if (link.source().alias != null) {
+                    declared.add(link.source().alias.getText());
+                }
+            }
+            List<KQLParser.FieldContext> fields = new ArrayList<>();
+            fieldsOutsideSelects(select, true, fields);
+            return fields.stream().anyMatch(f -> !declared.contains(f.alias.getText()));
+        }
+
+        private void fieldsOutsideSelects(
+                ParseTree t, boolean root, List<KQLParser.FieldContext> out) {
+            if (!root && t instanceof KQLParser.SelectContext) {
+                return;
+            }
+            if (t instanceof KQLParser.FieldContext f) {
+                out.add(f);
+            }
+            for (int i = 0; i < t.getChildCount(); i++) {
+                fieldsOutsideSelects(t.getChild(i), false, out);
+            }
         }
 
         // ----- the input -----
@@ -879,16 +945,32 @@ public final class AggRewriter {
                                                                 + "'"));
                 Table table =
                         table(entity.getTable() != null ? entity.getTable() : entity.getName());
-                if (!toOneTables(layer.table.getName(), table.getName())) {
+                // the table it starts from: the measure's own, or the one of an earlier join
+                String fromAlias = layer.alias;
+                Table fromTable = layer.table;
+                if (j.getFrom() != null) {
+                    Joined parent = u.joins.get(j.getFrom());
+                    if (parent == null) {
+                        throw new Refusal(
+                                where
+                                        + "it starts from '"
+                                        + j.getFrom()
+                                        + "', which is not an earlier join of the measure");
+                    }
+                    fromAlias = parent.alias();
+                    fromTable = parent.table();
+                }
+                if (!toOneTables(fromTable.getName(), table.getName())) {
                     throw new Refusal(
                             where
                                     + "'"
-                                    + layer.table.getName()
+                                    + fromTable.getName()
                                     + "' does not lead to one row of '"
                                     + table.getName()
                                     + "': a measure joins only tables its rows meet once");
                 }
-                String key = j.getVia() + " " + j.getEntity();
+                String start = fromAlias;
+                String key = start + " " + j.getVia() + " " + j.getEntity();
                 Joined joined =
                         layer.joined.computeIfAbsent(
                                 key,
@@ -901,7 +983,8 @@ public final class AggRewriter {
                                                         + (layer.joined.size() + 1),
                                                 entity,
                                                 table,
-                                                j.getVia()));
+                                                j.getVia(),
+                                                start));
                 u.joins.put(j.getAlias(), joined);
             }
         }
@@ -1195,12 +1278,63 @@ public final class AggRewriter {
             };
         }
 
+        /**
+         * The type family of a group key that is an expression: the transpiler's own answer for
+         * {@code FIND <the graph of the query> FETCH <the key>}, so the padding of a total row has
+         * the type the key has.
+         */
+        private String familyOfKey(KQLParser.ExpressionContext e) {
+            ParserRuleContext last =
+                    select.link().isEmpty()
+                            ? select.source()
+                            : select.link(select.link().size() - 1);
+            String graph =
+                    select.start
+                            .getInputStream()
+                            .getText(
+                                    Interval.of(
+                                            select.start.getStartIndex(),
+                                            last.stop.getStopIndex()));
+            String probe = graph + " FETCH " + text(e) + " x";
+            try {
+                var type =
+                        new ai.koryki.kql.KQLTranspiler(
+                                        probe,
+                                        new ai.koryki.iql.LinkResolver(
+                                                java.util.Locale.ENGLISH, schema, model, true),
+                                        functions)
+                                .infos(ai.koryki.kql.HeaderInfo::new).stream()
+                                        .findFirst()
+                                        .map(ai.koryki.kql.HeaderInfo::getTypeDescriptor)
+                                        .orElse(null);
+                if (type == null || type.getTypeFamily() == null) {
+                    throw new Refusal("the type of group key " + text(e) + " could not be derived");
+                }
+                return switch (type.getTypeFamily().name()) {
+                    case "SMALLINT", "BIGINT" -> "INTEGER";
+                    case "DOUBLE" -> "FLOAT";
+                    default -> type.getTypeFamily().name();
+                };
+            } catch (Refusal r) {
+                throw r;
+            } catch (RuntimeException ex) {
+                throw new Refusal(
+                        "the type of group key "
+                                + text(e)
+                                + " could not be derived: "
+                                + firstLine(ex.getMessage()));
+            }
+        }
+
         /** The NULL that stands in for group key {@code i} on the rows of a rolled-up total. */
         private String keyNull(int i) {
             KQLParser.FieldContext f = keyFields.get(i);
             focus = f != null ? f : select.fetchClause();
             if (f == null) {
-                throw new Refusal("ROLLUP needs plain columns as group keys, not expressions");
+                // an expression: its type is what the query gives it, asked of the transpiler
+                KQLParser.ExpressionContext e = keyExprs.get(i);
+                focus = e;
+                return typedNull(familyOfKey(e), "group key " + text(e));
             }
             String entityName = entityOfAlias.get(f.alias.getText());
             Entity entity =
@@ -1252,7 +1386,7 @@ public final class AggRewriter {
                 d.append(prefix).append("aggd").append(l.n).append(" AS (\n ").append(graph);
                 for (Joined j : l.joined.values()) {
                     d.append(", ")
-                            .append(l.alias)
+                            .append(j.from())
                             .append(" VIA ")
                             .append(j.via())
                             .append(" + ")
@@ -1374,7 +1508,9 @@ public final class AggRewriter {
             for (var item : items) {
                 out.add(outerItem(item, keyOf));
             }
-            sb.append("\n FETCH ").append(String.join(", ", out));
+            sb.append("\n FETCH ")
+                    .append(distinct ? "DISTINCT " : "")
+                    .append(String.join(", ", out));
             if (select.limitClause() != null) {
                 sb.append("\n ").append(copy(select.limitClause()));
             }
@@ -1403,7 +1539,9 @@ public final class AggRewriter {
             for (var item : items) {
                 out.add(outerItem(item, keyOf));
             }
-            sb.append("\n FETCH ").append(String.join(", ", out));
+            sb.append("\n FETCH ")
+                    .append(distinct ? "DISTINCT " : "")
+                    .append(String.join(", ", out));
             if (select.limitClause() != null) {
                 sb.append("\n ").append(copy(select.limitClause()));
             }
@@ -1776,6 +1914,533 @@ public final class AggRewriter {
             }
             return false;
         }
+    }
+
+    // ---------------------------------------------------------------------------------------
+
+    /**
+     * Measures that pass through blocks. A {@code WITH} block may fetch a measure of its table as a
+     * column ({@code FETCH e.deptno deptno, e.sum_sal payroll}); nothing is evaluated there, the
+     * select that reads the block evaluates it ({@code agg(s.payroll)}), over the rows of the
+     * block. A block like that is a view over rows, so it is expanded: the select that reads it
+     * takes its source graph and its filter, and each column of the block is replaced by what the
+     * block fetched. The chain of blocks one reads from another is expanded one step at a time.
+     * What is left is a query without those blocks, which the rewriter handles as it always did.
+     *
+     * <p>Only a select with the block as its one source (no link) and an {@code agg()} over a
+     * column of it is expanded; the block must not group, aggregate, be distinct or limit its rows,
+     * since then its rows are not the rows of its source. Positions of a refusal in a query that
+     * was expanded refer to the expanded text.
+     */
+    private String passThrough(String kql) {
+        if (kql == null || !kql.contains("WITH")) {
+            return kql;
+        }
+        String text = kql;
+        java.util.Set<String> expanded = new java.util.LinkedHashSet<>();
+        for (int guard = 0; guard < 200; guard++) {
+            KQLParser.QueryContext q = parse(text);
+            if (q.WITH() == null) {
+                return text;
+            }
+            Map<String, KQLParser.BlockContext> blocks = new LinkedHashMap<>();
+            for (var b : q.block()) {
+                if (b.ID() != null && b.set() != null) {
+                    blocks.put(b.ID().getText(), b);
+                }
+            }
+            List<KQLParser.SelectContext> selects = new ArrayList<>();
+            collect(q, KQLParser.SelectContext.class, selects);
+            KQLParser.SelectContext target = null;
+            KQLParser.BlockContext via = null;
+            for (var sel : selects) {
+                var b = readsBlockMeasure(sel, blocks);
+                if (b != null) {
+                    target = sel;
+                    via = b;
+                    break;
+                }
+            }
+            if (target == null) {
+                return dropExpanded(text, q, expanded);
+            }
+            String kept = keepBlocks ? keepBlocks(text, target, via, blocks, selects) : null;
+            if (kept != null) {
+                text = kept;
+                continue;
+            }
+            expanded.add(via.ID().getText());
+            text = expandBlock(text, target, via);
+        }
+        throw new Refusal("blocks that pass measures through are nested too deep");
+    }
+
+    /**
+     * One change to the text of a query: the characters from..to (inclusive) become {@code with}.
+     */
+    private record Edit(int from, int to, String with) {}
+
+    /** The label a fetch item gives its column: its header, else the name of a bare field. */
+    private static String labelOf(KQLParser.FetchItemContext item) {
+        if (item.h != null) {
+            return item.h.getText();
+        }
+        var e = item.expression();
+        return e.field() != null && e.getChildCount() == 1 ? e.field().name.getText() : null;
+    }
+
+    /** A block whose rows are rows of its source: no grouping, no aggregate, no limit. */
+    private boolean rowBlock(KQLParser.SelectContext b) {
+        var fetch = b.fetchClause();
+        if (fetch == null
+                || fetch.DISTINCT() != null
+                || fetch.ROLLUP() != null
+                || b.limitClause() != null) {
+            return false;
+        }
+        List<KQLParser.FunctionContext> fns = new ArrayList<>();
+        collect(b, KQLParser.FunctionContext.class, fns);
+        return fns.stream()
+                .noneMatch(
+                        f ->
+                                "agg".equals(f.func.getText())
+                                        || isAggregate(f.func.getText())
+                                        || f.window() != null);
+    }
+
+    /**
+     * Lets the blocks stay where they are: a block that fetches a measure ({@code e.sum_sal
+     * payroll}) fetches the rows' value instead ({@code e.sal payroll}), and the select that
+     * evaluates it with {@code agg(u.payroll)} writes the aggregate of the measure over that column
+     * ({@code sum(u.payroll)}). Blocks in between only pass the column on. This is what the query
+     * means, and it keeps the user's blocks in the SQL. Only for a measure that is one aggregate
+     * over one expression of the columns of its table (no joins), read by this one select through
+     * blocks that nothing else reads; {@code null} when that does not hold, and the blocks are
+     * expanded instead.
+     */
+    private String keepBlocks(
+            String text,
+            KQLParser.SelectContext target,
+            KQLParser.BlockContext via,
+            Map<String, KQLParser.BlockContext> blocks,
+            List<KQLParser.SelectContext> selects) {
+        String alias = target.source().alias.getText();
+        List<Edit> edits = new ArrayList<>();
+        java.util.Set<String> lowered = new java.util.HashSet<>();
+        List<KQLParser.FunctionContext> fns = new ArrayList<>();
+        collect(target, KQLParser.FunctionContext.class, fns);
+        List<KQLParser.FunctionContext> aggs = new ArrayList<>();
+        for (var f : fns) {
+            if (!"agg".equals(f.func.getText())) {
+                continue;
+            }
+            // only the calls that read the block; an agg of another source is not ours
+            if (f.argument().size() != 1
+                    || f.argument(0).expression() == null
+                    || f.argument(0).expression().field() == null
+                    || f.argument(0).expression().getChildCount() != 1
+                    || !alias.equals(f.argument(0).expression().field().alias.getText())) {
+                return null;
+            }
+            aggs.add(f);
+        }
+        if (aggs.isEmpty()) {
+            return null;
+        }
+        for (var f : aggs) {
+            String column = f.argument(0).expression().field().name.getText();
+            String fn = traceMeasure(column, via, blocks, selects, target, edits, lowered);
+            if (fn == null) {
+                return null;
+            }
+            edits.add(
+                    new Edit(
+                            f.start.getStartIndex(),
+                            f.stop.getStopIndex(),
+                            fn + "(" + alias + "." + column + ")"));
+        }
+        // the column of a measure is read nowhere but by those calls
+        List<KQLParser.FieldContext> fields = new ArrayList<>();
+        collect(target, KQLParser.FieldContext.class, fields);
+        for (var f : fields) {
+            if (alias.equals(f.alias.getText()) && lowered.contains(f.name.getText())) {
+                boolean inAgg = false;
+                for (var a : aggs) {
+                    inAgg |=
+                            a.start.getStartIndex() <= f.start.getStartIndex()
+                                    && f.stop.getStopIndex() <= a.stop.getStopIndex();
+                }
+                if (!inAgg) {
+                    return null;
+                }
+            }
+        }
+        // A column read through a block keeps its name as the header, as in the flat form (core
+        // would call an unlabeled column of a block 'Col: n').
+        if (target.fetchClause() != null) {
+            for (var item : target.fetchClause().fetchItem()) {
+                var e = item.expression();
+                if (item.h == null
+                        && e.field() != null
+                        && e.getChildCount() == 1
+                        && alias.equals(e.field().alias.getText())) {
+                    edits.add(
+                            new Edit(
+                                    e.start.getStartIndex(),
+                                    e.stop.getStopIndex(),
+                                    text(e) + " " + e.field().name.getText()));
+                }
+            }
+        }
+        edits.sort((x, y) -> y.from() - x.from());
+        StringBuilder out = new StringBuilder(text);
+        int last = Integer.MAX_VALUE;
+        for (var e : edits) {
+            if (e.to() >= last) {
+                continue; // the same measure traced twice: one edit is enough
+            }
+            out.replace(e.from(), e.to() + 1, e.with());
+            last = e.from();
+        }
+        return out.toString();
+    }
+
+    /**
+     * Follows a column from the select down the chain of blocks to the block over an entity. Adds
+     * the edit that makes that block fetch the value, and returns the name of the aggregate
+     * function the select applies; {@code null} if the column is not a measure that way.
+     */
+    private String traceMeasure(
+            String column,
+            KQLParser.BlockContext via,
+            Map<String, KQLParser.BlockContext> blocks,
+            List<KQLParser.SelectContext> selects,
+            KQLParser.SelectContext target,
+            List<Edit> edits,
+            java.util.Set<String> lowered) {
+        KQLParser.BlockContext cur = via;
+        String name = column;
+        for (int depth = 0; depth < 50; depth++) {
+            if (cur.set() == null || cur.set().select() == null) {
+                return null;
+            }
+            KQLParser.SelectContext b = cur.set().select();
+            if (!rowBlock(b) || !b.link().isEmpty() || b.source().name == null) {
+                return null;
+            }
+            // read by one select only: no other reader may see the value instead of the measure
+            String block = cur.ID().getText();
+            long readers =
+                    selects.stream()
+                            .filter(
+                                    x ->
+                                            x.source().name != null
+                                                    && block.equals(x.source().name.getText()))
+                            .count();
+            if (readers != 1) {
+                return null;
+            }
+            KQLParser.FetchItemContext item = null;
+            for (var i : b.fetchClause().fetchItem()) {
+                if (name.equals(labelOf(i))) {
+                    item = i;
+                }
+            }
+            if (item == null
+                    || item.expression().field() == null
+                    || item.expression().getChildCount() != 1
+                    || !b.source()
+                            .alias
+                            .getText()
+                            .equals(item.expression().field().alias.getText())) {
+                return null;
+            }
+            // the measure column is not used to filter either
+            if (b.filterClause() != null) {
+                List<KQLParser.FieldContext> used = new ArrayList<>();
+                collect(b.filterClause(), KQLParser.FieldContext.class, used);
+                String src = b.source().alias.getText();
+                String col = item.expression().field().name.getText();
+                if (!blocks.containsKey(b.source().name.getText())
+                        && used.stream()
+                                .anyMatch(
+                                        f ->
+                                                src.equals(f.alias.getText())
+                                                        && col.equals(f.name.getText()))) {
+                    return null;
+                }
+            }
+            String next = item.expression().field().name.getText();
+            var below = blocks.get(b.source().name.getText());
+            if (below != null) {
+                cur = below;
+                name = next;
+                continue;
+            }
+            // the block over an entity: the column is a measure of it
+            var entity = model.getEntity(b.source().name.getText()).orElse(null);
+            if (entity == null) {
+                return null;
+            }
+            String tableName = entity.getTable() != null ? entity.getTable() : entity.getName();
+            var m = Measures.find(measures, tableName, next).orElse(null);
+            if (m == null || (m.getJoins() != null && !m.getJoins().isEmpty())) {
+                return null;
+            }
+            KQLParser.QueryContext mq;
+            try {
+                mq = parse("FIND t x FETCH " + m.getExpression());
+            } catch (Refusal r) {
+                return null;
+            }
+            var ms = mq.set() == null ? null : mq.set().select();
+            if (ms == null
+                    || ms.fetchClause() == null
+                    || ms.fetchClause().fetchItem().size() != 1
+                    || ms.filterClause() != null
+                    || !ms.link().isEmpty()) {
+                return null;
+            }
+            var me = ms.fetchClause().fetchItem(0).expression();
+            var call = me.function();
+            if (call == null
+                    || me.getChildCount() != 1
+                    || call.window() != null
+                    || !isAggregate(call.func.getText())
+                    || call.argument().size() > 1) {
+                return null;
+            }
+            String value;
+            if (call.argument().isEmpty()) {
+                if (!"count".equals(call.func.getText())) {
+                    return null;
+                }
+                value = "1"; // count() counts rows: count the 1 of each
+            } else {
+                var arg = call.argument(0).expression();
+                if (arg == null) {
+                    return null;
+                }
+                List<KQLParser.FieldContext> fs = new ArrayList<>();
+                collect(arg, KQLParser.FieldContext.class, fs);
+                List<KQLParser.FunctionContext> inner = new ArrayList<>();
+                collect(arg, KQLParser.FunctionContext.class, inner);
+                List<KQLParser.LambdaContext> lambdas = new ArrayList<>();
+                collect(arg, KQLParser.LambdaContext.class, lambdas);
+                if (!fs.isEmpty()
+                        || !lambdas.isEmpty()
+                        || inner.stream().anyMatch(f -> isAggregate(f.func.getText()))) {
+                    return null;
+                }
+                List<KQLParser.ParamContext> params = new ArrayList<>();
+                collect(arg, KQLParser.ParamContext.class, params);
+                params.sort((x, y) -> y.start.getStartIndex() - x.start.getStartIndex());
+                String src = text(arg);
+                int base = arg.start.getStartIndex();
+                for (var pr : params) {
+                    src =
+                            src.substring(0, pr.start.getStartIndex() - base)
+                                    + b.source().alias.getText()
+                                    + "."
+                                    + pr.getText()
+                                    + src.substring(pr.stop.getStopIndex() + 1 - base);
+                }
+                value = src;
+            }
+            var fe = item.expression();
+            edits.add(
+                    new Edit(
+                            fe.start.getStartIndex(),
+                            fe.stop.getStopIndex(),
+                            value + (item.h == null ? " " + next : "")));
+            lowered.add(column);
+            return call.func.getText();
+        }
+        return null;
+    }
+
+    /** The block a select reads measures of: its one source, with an agg() over its columns. */
+    private KQLParser.BlockContext readsBlockMeasure(
+            KQLParser.SelectContext sel, Map<String, KQLParser.BlockContext> blocks) {
+        if (sel.source().name == null || !sel.link().isEmpty()) {
+            return null;
+        }
+        var block = blocks.get(sel.source().name.getText());
+        if (block == null) {
+            return null;
+        }
+        String alias = sel.source().alias.getText();
+        List<KQLParser.FunctionContext> fns = new ArrayList<>();
+        collect(sel, KQLParser.FunctionContext.class, fns);
+        for (var f : fns) {
+            if (!"agg".equals(f.func.getText())) {
+                continue;
+            }
+            List<KQLParser.FieldContext> fields = new ArrayList<>();
+            collect(f, KQLParser.FieldContext.class, fields);
+            if (fields.stream().anyMatch(x -> alias.equals(x.alias.getText()))) {
+                return block;
+            }
+        }
+        return null;
+    }
+
+    /** The select with the source and the columns of the block it reads put in. */
+    private String expandBlock(
+            String text, KQLParser.SelectContext s, KQLParser.BlockContext block) {
+        String name = block.ID().getText();
+        var bset = block.set();
+        if (bset.select() == null) {
+            throw new Refusal(
+                    "block '" + name + "' is a set operation: a measure cannot pass through it");
+        }
+        KQLParser.SelectContext b = bset.select();
+        var fetch = b.fetchClause();
+        if (fetch == null
+                || fetch.DISTINCT() != null
+                || fetch.ROLLUP() != null
+                || b.limitClause() != null) {
+            throw new Refusal(
+                    "block '"
+                            + name
+                            + "' groups, is distinct or limits its rows: a measure cannot pass"
+                            + " through it");
+        }
+        List<KQLParser.FunctionContext> fns = new ArrayList<>();
+        collect(b, KQLParser.FunctionContext.class, fns);
+        for (var f : fns) {
+            String fn = f.func.getText();
+            if ("agg".equals(fn) || isAggregate(fn) || f.window() != null) {
+                throw new Refusal(
+                        "block '" + name + "' aggregates: a measure cannot pass through it");
+            }
+        }
+        // what each column of the block is
+        Map<String, KQLParser.ExpressionContext> columns = new LinkedHashMap<>();
+        for (var item : fetch.fetchItem()) {
+            String label = null;
+            if (item.h != null) {
+                label = item.h.getText();
+            } else if (item.expression().field() != null
+                    && item.expression().getChildCount() == 1) {
+                label = item.expression().field().name.getText();
+            }
+            if (label != null) {
+                columns.put(label, item.expression());
+            }
+        }
+        String alias = s.source().alias.getText();
+        java.util.function.Function<ParserRuleContext, String> over =
+                ctx -> {
+                    List<KQLParser.FieldContext> fields = new ArrayList<>();
+                    collect(ctx, KQLParser.FieldContext.class, fields);
+                    fields.removeIf(f -> !alias.equals(f.alias.getText()));
+                    fields.sort((x, y) -> y.start.getStartIndex() - x.start.getStartIndex());
+                    String out = text(ctx);
+                    int base = ctx.start.getStartIndex();
+                    for (var f : fields) {
+                        var expr = columns.get(f.name.getText());
+                        if (expr == null) {
+                            throw new Refusal(
+                                    "block '"
+                                            + name
+                                            + "' has no column '"
+                                            + f.name.getText()
+                                            + "'");
+                        }
+                        boolean simple = expr.field() != null && expr.getChildCount() == 1;
+                        String repl = simple ? text(expr) : "(" + text(expr) + ")";
+                        out =
+                                out.substring(0, f.start.getStartIndex() - base)
+                                        + repl
+                                        + out.substring(f.stop.getStopIndex() + 1 - base);
+                    }
+                    return out;
+                };
+        ParserRuleContext last = b.link().isEmpty() ? b.source() : b.link(b.link().size() - 1);
+        StringBuilder sb = new StringBuilder("FIND ");
+        sb.append(
+                b.start
+                        .getInputStream()
+                        .getText(
+                                Interval.of(
+                                        b.start.getStartIndex() + 5, last.stop.getStopIndex())));
+        String bFilter =
+                b.filterClause() == null ? null : text(b.filterClause().logical_expression());
+        String sFilter =
+                s.filterClause() == null ? null : over.apply(s.filterClause().logical_expression());
+        if (bFilter != null && sFilter != null) {
+            sb.append("\nFILTER (").append(bFilter).append(") AND (").append(sFilter).append(")");
+        } else if (bFilter != null || sFilter != null) {
+            sb.append("\nFILTER ").append(bFilter != null ? bFilter : sFilter);
+        }
+        // The columns the select shows keep the names they had: a column of the block named
+        // without a header of its own gets the name of the column as its header.
+        var sf = s.fetchClause();
+        List<String> shown = new ArrayList<>();
+        for (var item : sf.fetchItem()) {
+            var e = item.expression();
+            String expression = over.apply(e);
+            String rest = text.substring(e.stop.getStopIndex() + 1, item.stop.getStopIndex() + 1);
+            boolean bare =
+                    item.h == null
+                            && e.field() != null
+                            && e.getChildCount() == 1
+                            && alias.equals(e.field().alias.getText());
+            shown.add(expression + (bare ? " " + e.field().name.getText() : "") + rest);
+        }
+        sb.append("\nFETCH ")
+                .append(sf.DISTINCT() != null ? "DISTINCT " : "")
+                .append(String.join(", ", shown))
+                .append(sf.ROLLUP() != null ? " ROLLUP" : "");
+        if (s.limitClause() != null) {
+            sb.append("\n").append(text(s.limitClause()));
+        }
+        return text.substring(0, s.start.getStartIndex())
+                + sb
+                + text.substring(s.stop.getStopIndex() + 1);
+    }
+
+    /**
+     * The blocks that were expanded and that no select reads any more are taken out; a block that
+     * only the blocks taken out read goes with them.
+     */
+    private String dropExpanded(String text, KQLParser.QueryContext q, java.util.Set<String> gone) {
+        while (!gone.isEmpty()) {
+            List<KQLParser.SelectContext> selects = new ArrayList<>();
+            collect(q, KQLParser.SelectContext.class, selects);
+            java.util.Set<String> read = new java.util.HashSet<>();
+            for (var sel : selects) {
+                if (sel.source().name != null) {
+                    read.add(sel.source().name.getText());
+                }
+                for (var l : sel.link()) {
+                    if (l.source().name != null) {
+                        read.add(l.source().name.getText());
+                    }
+                }
+            }
+            List<String> kept = new ArrayList<>();
+            boolean dropped = false;
+            for (var b : q.block()) {
+                String n = b.ID() == null ? "" : b.ID().getText();
+                if (gone.contains(n) && !read.contains(n)) {
+                    dropped = true;
+                } else {
+                    kept.add(text(b));
+                }
+            }
+            if (!dropped) {
+                return text;
+            }
+            String set = text(q.set());
+            text = kept.isEmpty() ? set : "WITH\n" + String.join(",\n", kept) + "\n" + set;
+            if (kept.isEmpty()) {
+                return text;
+            }
+            q = parse(text);
+        }
+        return text;
     }
 
     // ---------------------------------------------------------------------------------------

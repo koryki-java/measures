@@ -120,6 +120,31 @@ class MeasureCatalogTest {
     }
 
     @Test
+    void aJoinStartsFromAnEarlierJoin() {
+        String second = "{ \"alias\": \"y\", \"entity\": \"e\", \"via\": \"v\", \"from\": \"%s\" }";
+        String first = "{ \"alias\": \"x\", \"entity\": \"e\", \"via\": \"v\" }";
+        assertTrue(
+                refused(
+                                "{ \"name\": \"n\", \"expression\": \"sum(y.v)\", \"joins\": ["
+                                        + first
+                                        + ","
+                                        + second.formatted("z")
+                                        + "] }")
+                        .contains("not an earlier join"));
+        // the chain in order loads, and reads back
+        MeasureCatalog catalog =
+                read(
+                        "{ \"name\": \"n\", \"expression\": \"sum(y.v)\", \"joins\": ["
+                                + first
+                                + ","
+                                + second.formatted("x")
+                                + "] }");
+        assertEquals(
+                "x",
+                Measures.find(catalog, "orders", "n").orElseThrow().getJoins().get(1).getFrom());
+    }
+
+    @Test
     void aTableWithoutMeasuresHasNone() {
         MeasureCatalog catalog = read("{ \"name\": \"n\", \"expression\": \"count(*)\" }");
 

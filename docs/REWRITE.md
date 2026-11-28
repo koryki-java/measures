@@ -134,12 +134,11 @@ The spike test was a copy of each module's Northwind engine test; it is not kept
    included. The SCOTT and TPC-DS corpora are DuckDB only: their data is not on the other servers.
 3. **Identity must be reachable.** Done: a measure whose table has no primary key, or whose key column is not an
    attribute of the entity, is refused with that reason.
-4. **Not tried:** filters, HAVING, ordering and limit on dialects other than DuckDB; group
-   keys that are expressions (`month(o.order_date)`, refused for ROLLUP, not tried otherwise); large data (each
+4. **Not tried:** filters, HAVING, ordering and limit on dialects other than DuckDB; large data (each
    layer repeats the whole join tree and does a `DISTINCT`); division by zero in a derived measure (left to the
    database: an error on some dialects, NULL on others). A plain aggregate mixed with `agg()` is refused.
-5. **Not built:** a measure that joins a join (`emp` to `dept` to a further table); the plain form for a measure with
-   joins; a to-many join, which needs an identity of the keys of both tables.
+5. **Not built:** the plain form for a measure with joins; a to-many join, which needs an identity of the keys of
+   both tables.
 6. **Where the input is parsed.** Done: `KQLReader` parses the query and the rewriter splices the *text* of the
    source graph, the row filters and the group keys, so what the user wrote is what is copied.
 
@@ -192,10 +191,13 @@ constant `g` that numbers the set, joined by `UNIONALL`. A block `aggr` merges w
 outer query drops `g`. Two things follow: a total row is the measure over all rows (the average of all employees,
 not the average of the department averages, Ossie a09), and a group whose key really is NULL stays apart from its
 subtotal. The output has no `ROLLUP`, so it also runs on SQLite, which has none, and on MariaDB with sorting.
-The keys must be plain columns (their type pads the totals); an expression key is refused. Checked: Ossie a09 on
+The type of a key pads the totals: a column gives its type family, an expression the one the transpiler derives for
+`FIND <the graph of the query> FETCH <the key>` (`upper(c.country)` is text, `year(o.order_date)` an integer). Checked: Ossie a09 on
 DuckDB, the Northwind `rollup` (two layers, region NULL for some countries) against independent `GROUP BY ROLLUP`
 queries on DuckDB (all 56 rows), and its SQL on PostgreSQL, MariaDB, Oracle, Trino, SQLite and SQL Server.
-`to_text(NULL)` is ambiguous for core's validator; the text padding is `to_text(to_integer(NULL))`.
+`to_text(NULL)` is ambiguous for core's validator; the text padding is `to_text(to_integer(NULL))`. Expression keys: the
+Northwind `rollup_expression_key` (`upper(c.country)`, `year(o.order_date)`) on all seven dialects, 2026-11-28.
+`FETCH DISTINCT` with `ROLLUP` is refused: a total row could equal a group whose key is NULL.
 
 ## WITH blocks, sub-queries and set operations
 
@@ -209,7 +211,25 @@ can be a filter ("the two departments with the largest payroll", Ossie b03), and
 values is a plain aggregate over a block (Ossie a12). Provenance lists the output columns of the main query only: `columns()` holds one `OutputColumn` for each column that reads measures, by header. A column that is exactly one measure says so (`isMeasure()`, `measure()`); a column computed from measures through an expression such as `round(agg(o.avg_freight), 2)` or a ratio of two lists the measures it reads and the expression as written (`shown()`, each call as `{table.measure}`). A column without a header has no entry,
 and for a set operation the first branch that names a header. Checked: Ossie a11, b03, a12; the Northwind
 `with_block`, `subquery_scalar` (against plain SQL) and `union_branches`, on six dialects. A sub-query that reads an
-alias of the main query (correlated) is not supported.
+alias of the main query (correlated) is rewritten in place, in the plain form, and in no other: the blocks of the layers
+stand in front of the query that holds the select and cannot read the outer row. It works when the sub-query's measures
+need no layers (one table with measures, inner links that reach one row, no `ROLLUP`), as in Ossie a14
+(`e.sal > (FIND emp x FILTER x.deptno = e.deptno FETCH agg(x.avg_sal))`); otherwise it is refused, naming the reason.
+A correlated sub-query is always plain, also in `AggRewriter.layered()`.
+
+**A measure passed through blocks** (Ossie a10, a13). A block can fetch a measure (`FETCH e.sum_sal payroll`) and the
+query that reads the block can evaluate it (`agg(u.payroll)`). The user's blocks stay in the SQL: the block over the
+entity fetches the value the measure aggregates (`e.sal payroll`; `1` for `count()`), blocks in between pass the column
+on, and `agg(u.payroll)` becomes the aggregate of the measure over that column (`sum(u.payroll)`, `count(u.headcount)`).
+This needs a measure that is one aggregate over one expression of its table's own columns (no joins), read by one select
+through blocks that nothing else reads, and blocks that do not group, aggregate, limit or filter on the measure column.
+Otherwise the rewriter expands the block as a view: the select takes the block's source graph, joins the block's filter
+to its own with `AND`, and each `alias.column` becomes the block's fetch expression; the chain is expanded one step at a
+time and blocks nothing reads any more are dropped. Refused, naming the reason: a block that aggregates, is `DISTINCT`,
+has `ROLLUP` or a limit, is a set operation, or has no such column. Positions in a refusal of an expanded query refer to
+the expanded text. `AggRewriter.flat()` always expands, as `layered()` always layers; the fixture tests run both and compare the rows, and the
+SQL of the flat form is kept next to the other goldens in `expected/duckdb/measures/flatsql` (only for queries where it differs). Checked: Ossie a10 and a13 (one and
+three blocks) on DuckDB; a block with a join and a filter (expanded) in `AggRewriterFixturesTest`.
 
 ## Derived measures
 
@@ -257,10 +277,16 @@ derived measure with joins. `MeasureCheck` rejects a join without alias, entity 
 used twice, and joins on a derived measure when the catalog is loaded; the rest needs the model and
 is said where the measure is used.
 
+A join may start from an earlier join of the same measure (`from`), a chain of tables each reached from the one before
+by a link to one row: `pet` to its owner `emp` to the `dept` of the owner. Each hop is checked like a first join, and
+a chain that starts from an alias that is not an earlier join is refused (`MeasureCheck` also says so at load). In the
+layer it is a chain of optional links: `<layer alias> VIA same_owner + emp aggj1_1, aggj1_1 VIA same_department +
+dept aggj1_2`. Northwind `chained_join_measure` (`order_details` to `orders` to `customers`) runs on all seven
+dialects.
+
 The plain form is never taken for a measure with joins (the layer carries the join). Not covered:
-a join of a join (`emp` to `dept` to its location table), and a to-many join, which would need an
-identity made of the keys of both tables (a composite one) and a count of each row of the measure's
-table, not of the joined rows. Both are refused at present, not guessed.
+a to-many join, which would need an identity made of the keys of both tables (a composite one) and a count of each
+row of the measure's table, not of the joined rows. It is refused at present, not guessed.
 
 ## The corpus on every dialect
 
@@ -283,8 +309,8 @@ rows equal the DuckDB rows).
 
 ## What the first version refuses
 
-A bracketed query, `FETCH DISTINCT`, a `ROLLUP` over an expression key,
-a plain aggregate next to `agg`, a `FETCH` item that mixes `agg` with a column, `agg` with `OVER`, a correlated `agg` sub-query (it cannot be rewritten on its own),
+`FETCH DISTINCT` with `ROLLUP`,
+a plain aggregate next to `agg`, a `FETCH` item that mixes `agg` with a column, `agg` with `OVER`, a correlated `agg` sub-query that needs layers,
 `agg` without a `FETCH`, an unknown alias or measure, a table without a primary key, a column of the key or of a
 measure that is no attribute of the entity, a measure with a result type the padding is not written for (needs a
 concept: INTEGER, DECIMAL, FLOAT, TEXT, DATE, TIMESTAMP, BOOLEAN; a `count` needs none).

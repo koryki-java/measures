@@ -118,6 +118,15 @@ public final class MeasureCheck {
                 throw new IllegalArgumentException(
                         where + ": a join needs an alias, an entity and a via");
             }
+            if (join.getFrom() != null && !aliases.contains(join.getFrom())) {
+                throw new IllegalArgumentException(
+                        where
+                                + ": the join '"
+                                + join.getAlias()
+                                + "' starts from '"
+                                + join.getFrom()
+                                + "', which is not an earlier join");
+            }
             if (!aliases.add(join.getAlias())) {
                 throw new IllegalArgumentException(
                         where + ": the join alias '" + join.getAlias() + "' is used twice");

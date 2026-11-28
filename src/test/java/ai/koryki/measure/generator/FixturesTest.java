@@ -123,6 +123,17 @@ public abstract class FixturesTest {
                         .collect(Collectors.joining("\n")),
                 kindDir("provenance", name, ".txt"));
 
+        // The compact form: blocks a measure passes through expanded into one query. The rows are
+        // the same; where the SQL differs, it has a golden of its own.
+        Rewritten flat = rewriter().flat().rewrite(kql);
+        assertTrue(flat.ok(), () -> name + " was refused flat: " + flat.violations());
+        if (!flat.kql().equals(r.kql())) {
+            assertEquals(rows(r.kql(), name), rows(flat.kql(), name), name + ": flat differs");
+            golden(
+                    new CSVAssert<>(engine(), flat.kql(), name).renderSql(),
+                    Fixtures.expected("duckdb", SCHEMA).resolve("flatsql").resolve(name + ".sql"));
+        }
+
         // The rewritten query is a query like any other: result, types and SQL are core's goldens.
         TestUtil.test(
                 rewritten,

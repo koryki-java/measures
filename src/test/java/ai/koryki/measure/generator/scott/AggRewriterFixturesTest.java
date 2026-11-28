@@ -260,4 +260,167 @@ class AggRewriterFixturesTest extends FixturesTest {
     protected Engine<HeaderInfo, ListWithSqlResult<HeaderInfo>> engine() {
         return engine;
     }
+
+    @Test
+    void aCorrelatedSubQueryKeepsItsMeasureInPlace() {
+        String kql =
+                "FIND emp e FILTER e.sal > (FIND emp x FILTER x.deptno = e.deptno"
+                        + " FETCH agg(x.avg_sal)) FETCH e.deptno ASC, agg(e.emp_count) n";
+        var rw = rewriter.rewrite(kql);
+        org.junit.jupiter.api.Assertions.assertTrue(rw.ok(), () -> "" + rw.violations());
+        // also the rewriter that never takes the plain form: the layers cannot read 'e'
+        var layered = rewriter.layered().rewrite(kql);
+        org.junit.jupiter.api.Assertions.assertTrue(layered.ok(), () -> "" + layered.violations());
+        org.junit.jupiter.api.Assertions.assertEquals(
+                csv(rw.kql()).substring(csv(rw.kql()).indexOf('\n')),
+                csv(layered.kql()).substring(csv(layered.kql()).indexOf('\n')));
+        sameRowsAsPlainQuery(
+                rewriter,
+                kql,
+                "FIND emp e FILTER e.sal > (FIND emp x FILTER x.deptno = e.deptno"
+                        + " FETCH avg(to_double(x.sal))) FETCH e.deptno deptno ASC, count() n");
+    }
+
+    @Test
+    void aCorrelatedSubQueryThatNeedsLayersIsRefused() {
+        // the pets repeat an employee: the plain form would count a salary once per pet
+        var rw =
+                rewriter.rewrite(
+                        "FIND emp e FILTER e.sal > (FIND emp x, x VIA same_owner + pet p"
+                                + " FILTER x.deptno = e.deptno FETCH agg(x.avg_sal))"
+                                + " FETCH e.deptno ASC, agg(e.emp_count) n");
+        org.junit.jupiter.api.Assertions.assertFalse(rw.ok());
+        org.junit.jupiter.api.Assertions.assertTrue(
+                rw.violations().toString().contains("correlated"), rw.violations().toString());
+    }
+
+    @Test
+    void fetchDistinctIsPassedOnAndChangesNoRows() {
+        String by = "FIND emp e FETCH %s e.deptno deptno, agg(e.sum_sal) s";
+        for (var r : List.of(rewriter, rewriter.layered())) {
+            var plain = r.rewrite(by.formatted(""));
+            var distinct = r.rewrite(by.formatted("DISTINCT"));
+            org.junit.jupiter.api.Assertions.assertTrue(
+                    distinct.ok(), () -> "" + distinct.violations());
+            org.junit.jupiter.api.Assertions.assertTrue(distinct.kql().contains("FETCH DISTINCT"));
+            org.junit.jupiter.api.Assertions.assertEquals(csv(plain.kql()), csv(distinct.kql()));
+        }
+    }
+
+    @Test
+    void fetchDistinctWithRollupIsRefused() {
+        var rw =
+                rewriter.rewrite(
+                        "FIND emp e FETCH DISTINCT e.deptno deptno, agg(e.sum_sal) s ROLLUP");
+        org.junit.jupiter.api.Assertions.assertFalse(rw.ok());
+        org.junit.jupiter.api.Assertions.assertTrue(rw.violations().toString().contains("ROLLUP"));
+    }
+
+    @Test
+    void aMeasureCanJoinAChainOfTablesItMeetsOnce() {
+        // a pet has one owner, the owner one department: pet to emp to dept
+        var copy = new ai.koryki.measure.catalog.MeasureCatalog();
+        measures.getTables()
+                .forEach((k, v) -> copy.getTables().put(k, new java.util.ArrayList<>(v)));
+        var m =
+                new ai.koryki.measure.catalog.Measure(
+                        "pets_dallas", "count(case(d.loc = 'DALLAS', pname))");
+        m.setJoins(
+                List.of(
+                        new ai.koryki.measure.catalog.MeasureJoin("o", "emp", "same_owner"),
+                        new ai.koryki.measure.catalog.MeasureJoin(
+                                "d", "dept", "same_department", "o")));
+        ai.koryki.measure.Measures.add(copy, "pet", m);
+        AggRewriter r = new AggRewriter(schema, model, copy);
+
+        sameRowsAsPlainQuery(
+                r,
+                "FIND pet p FETCH p.species species, agg(p.pets_dallas) n",
+                "FIND pet p, p VIA same_owner emp o, o VIA same_department dept d"
+                        + " FETCH p.species species, count(case(d.loc = 'DALLAS', p.pname)) n");
+        // the chain is the layer's, whatever the query joins: a department repeats its pets' rows
+        sameRowsAsPlainQuery(
+                r,
+                "FIND dept d, d VIA same_department emp e, e VIA same_owner pet p"
+                        + " FETCH d.dname dname, agg(p.pets_dallas) n",
+                "FIND pet p, p VIA same_owner emp o, o VIA same_department dept d"
+                        + " FETCH d.dname dname, count(case(d.loc = 'DALLAS', p.pname)) n");
+    }
+
+    @Test
+    void aJoinThatStartsFromAnUnknownAliasIsRefused() {
+        var copy = new ai.koryki.measure.catalog.MeasureCatalog();
+        measures.getTables()
+                .forEach((k, v) -> copy.getTables().put(k, new java.util.ArrayList<>(v)));
+        var m = new ai.koryki.measure.catalog.Measure("x", "count(d.loc)");
+        m.setJoins(
+                List.of(
+                        new ai.koryki.measure.catalog.MeasureJoin(
+                                "d", "dept", "same_department", "nowhere")));
+        ai.koryki.measure.Measures.add(copy, "emp", m);
+        var rw = new AggRewriter(schema, model, copy).rewrite("FIND emp e FETCH agg(e.x) n");
+        org.junit.jupiter.api.Assertions.assertFalse(rw.ok());
+        org.junit.jupiter.api.Assertions.assertTrue(
+                rw.violations().toString().contains("not an earlier join"),
+                rw.violations().toString());
+    }
+
+    @Test
+    void aRollupOverAnExpressionKeyPadsItsTotalsWithTheKeysType() {
+        // the key is a number made from a column; the total rows carry a NULL of that type
+        for (var r : List.of(rewriter, rewriter.layered())) {
+            var rw =
+                    r.rewrite(
+                            "FIND emp e FETCH to_integer(e.deptno / 10) tens, agg(e.sum_sal) s"
+                                    + " ROLLUP");
+            org.junit.jupiter.api.Assertions.assertTrue(rw.ok(), () -> "" + rw.violations());
+            String rows = csv(rw.kql());
+            // groups 1, 2 and 3 (departments 10 to 30) and the grand total with a NULL key
+            org.junit.jupiter.api.Assertions.assertTrue(rows.contains("\"1\", \"8750\""), rows);
+            org.junit.jupiter.api.Assertions.assertTrue(rows.contains("\"\", \"29025\""), rows);
+        }
+    }
+
+    @Test
+    void aRollupOverATextExpressionKey() {
+        var rw = rewriter.rewrite("FIND emp e FETCH upper(e.job) job, agg(e.sum_sal) s ROLLUP");
+        org.junit.jupiter.api.Assertions.assertTrue(rw.ok(), () -> "" + rw.violations());
+        String rows = csv(rw.kql());
+        org.junit.jupiter.api.Assertions.assertTrue(rows.contains("\"CLERK\", \"4150\""), rows);
+        org.junit.jupiter.api.Assertions.assertTrue(rows.contains("\"\", \"29025\""), rows);
+    }
+
+    @Test
+    void aMeasureCanPassThroughABlockThatFiltersAndJoins() {
+        sameRowsAsPlainQuery(
+                rewriter,
+                "WITH s AS (FIND emp e, e VIA same_department dept d FILTER e.sal > 1000"
+                        + " FETCH d.dname dn, e.job j, e.sum_sal pay)"
+                        + " FIND s x FILTER x.j = 'CLERK' FETCH x.dn ASC, agg(x.pay) p",
+                "FIND emp e, e VIA same_department dept d FILTER e.sal > 1000 AND e.job = 'CLERK'"
+                        + " FETCH d.dname dn ASC, sum(e.sal) p");
+    }
+
+    @Test
+    void aMeasureDoesNotPassThroughABlockThatAggregates() {
+        var rw =
+                rewriter.rewrite(
+                        "WITH s AS (FIND emp e FETCH e.deptno d, sum(e.sal) pay)"
+                                + " FIND s x FETCH x.d, agg(x.pay) p");
+        org.junit.jupiter.api.Assertions.assertFalse(rw.ok());
+        org.junit.jupiter.api.Assertions.assertTrue(
+                rw.violations().toString().contains("aggregates"), rw.violations().toString());
+    }
+
+    @Test
+    void aMeasureNeedsTheColumnOfTheBlock() {
+        var rw =
+                rewriter.rewrite(
+                        "WITH s AS (FIND emp e FETCH e.deptno d, e.sum_sal pay)"
+                                + " FIND s x FETCH x.d, agg(x.nothing) p");
+        org.junit.jupiter.api.Assertions.assertFalse(rw.ok());
+        org.junit.jupiter.api.Assertions.assertTrue(
+                rw.violations().toString().contains("no column 'nothing'"),
+                rw.violations().toString());
+    }
 }

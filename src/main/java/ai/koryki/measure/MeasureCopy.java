@@ -49,7 +49,10 @@ public final class MeasureCopy {
                             .map(
                                     j ->
                                             new ai.koryki.measure.catalog.MeasureJoin(
-                                                    j.getAlias(), j.getEntity(), j.getVia()))
+                                                    j.getAlias(),
+                                                    j.getEntity(),
+                                                    j.getVia(),
+                                                    j.getFrom()))
                             .toList());
         }
         if (measure.getConcept() != null) {

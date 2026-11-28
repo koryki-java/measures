@@ -29,6 +29,7 @@ public class MeasureJoin {
     private String alias;
     private String entity;
     private String via;
+    private String from;
 
     public MeasureJoin() {}
 
@@ -36,6 +37,11 @@ public class MeasureJoin {
         this.alias = alias;
         this.entity = entity;
         this.via = via;
+    }
+
+    public MeasureJoin(String alias, String entity, String via, String from) {
+        this(alias, entity, via);
+        this.from = from;
     }
 
     /** The name the expression of the measure uses for the joined table. */
@@ -63,5 +69,18 @@ public class MeasureJoin {
 
     public void setVia(String via) {
         this.via = via;
+    }
+
+    /**
+     * The alias of an earlier join of the same measure that this one starts from, when it does not
+     * start from the measure's own table: a chain, {@code emp} to {@code dept} to the table that
+     * {@code dept} leads to. Null: from the measure's own table.
+     */
+    public String getFrom() {
+        return from;
+    }
+
+    public void setFrom(String from) {
+        this.from = from;
     }
 }

@@ -185,8 +185,8 @@ class AggRewriterFixturesTest extends FixturesTest {
 
     @Test
     void aRefusalWithoutAPlaceIsTheWholeClause() {
-        // FETCH DISTINCT: the fetch clause
-        Range r = refusedAt(HEAD + "FETCH DISTINCT c.country, agg(o.total_freight)");
+        // FETCH DISTINCT with ROLLUP: the fetch clause
+        Range r = refusedAt(HEAD + "FETCH DISTINCT c.country, agg(o.total_freight) ROLLUP");
         assertEquals(2, r.getStart().getLine());
     }
 
