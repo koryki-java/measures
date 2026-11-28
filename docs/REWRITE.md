@@ -135,8 +135,8 @@ The spike test was a copy of each module's Northwind engine test; it is not kept
 3. **Identity must be reachable.** Done: a measure whose table has no primary key, or whose key column is not an
    attribute of the entity, is refused with that reason.
 4. **Not tried:** filters, HAVING, ordering and limit on dialects other than DuckDB; large data (each
-   layer repeats the whole join tree and does a `DISTINCT`); division by zero in a derived measure (left to the
-   database: an error on some dialects, NULL on others). A plain aggregate mixed with `agg()` is refused.
+   layer repeats the whole join tree and does a `DISTINCT`). Division by zero is not the rewriter's: it writes `/` as KQL and core guards the divisor with
+   `NULLIF` (NULL on every dialect, `divide_semantics`); `aZeroDivisorGivesNullAsCoreGuardsTheDivision` runs it on DuckDB. A plain aggregate mixed with `agg()` is refused.
 5. **Not built:** the plain form for a measure with joins; a to-many join, which needs an identity of the keys of
    both tables.
 6. **Where the input is parsed.** Done: `KQLReader` parses the query and the rewriter splices the *text* of the

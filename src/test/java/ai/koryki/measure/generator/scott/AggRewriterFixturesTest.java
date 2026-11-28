@@ -552,4 +552,30 @@ class AggRewriterFixturesTest extends FixturesTest {
                                         + " FETCH e.deptno deptno ASC, agg(e.sal_per_dept) x")
                         .kql());
     }
+
+    @Test
+    void aZeroDivisorGivesNullAsCoreGuardsTheDivision() {
+        // the rewriter writes a division as KQL; core makes it NULL on every dialect
+        String viaQuery =
+                "FIND emp e FETCH e.deptno deptno ASC,"
+                        + " to_double(agg(e.sum_sal)) / (agg(e.emp_count) - agg(e.emp_count)) r";
+        var rw = rewriter.rewrite(viaQuery);
+        org.junit.jupiter.api.Assertions.assertTrue(rw.ok(), () -> "" + rw.violations());
+        String[] lines = csv(rw.kql()).split("\\R");
+        org.junit.jupiter.api.Assertions.assertEquals(4, lines.length, csv(rw.kql()));
+        for (int i = 1; i < lines.length; i++) {
+            org.junit.jupiter.api.Assertions.assertTrue(
+                    lines[i].matches("\"\\d+\", \"\"?"), lines[i]);
+        }
+        // the derived measure: its own sum_sal / dept_count with a zero divisor
+        AggRewriter r = withDerived("to_double(agg(emp.sum_sal)) / (agg(dept.dept_count) - 1)");
+        var d =
+                r.rewrite(
+                        "FIND emp e, e VIA same_department dept d"
+                                + " FETCH e.deptno deptno ASC, agg(e.sal_per_dept) x");
+        org.junit.jupiter.api.Assertions.assertTrue(d.ok(), () -> "" + d.violations());
+        for (String line : csv(d.kql()).split("\\R")) {
+            org.junit.jupiter.api.Assertions.assertFalse(line.toLowerCase().contains("inf"), line);
+        }
+    }
 }
