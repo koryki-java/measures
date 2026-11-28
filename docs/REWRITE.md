@@ -164,6 +164,11 @@ correct; the plain form is an optimisation, never a different meaning):
   range join. A self-join, an alias that is not an entity, and a table without a primary key are
   never plain.
 
+A table **without a primary key** is read in the plain form (it has no `DISTINCT`, so it needs no identity of its rows) and
+refused where the layers are needed: a link that can repeat its rows, an optional link, `ROLLUP`, measures of several
+tables. The message names the table and says what the query needs. Not built: an identity for such a table (a unique key
+over NOT NULL columns, or numbering the rows), see the open points.
+
 `AggRewriter.layered()` returns a rewriter that never takes the shortcut. `FixturesTest` runs every
 query of the corpus both ways on the database and requires the same rows, so a wrong decision fails a
 test. A unique index counts only if the catalog has it (the loaders of core and ingest read the enforced ones); a catalog that says nothing counts as no key. Outer links and several measure
@@ -315,7 +320,7 @@ rows equal the DuckDB rows).
 
 `FETCH DISTINCT` with `ROLLUP`,
 a plain aggregate next to `agg`, a `FETCH` item that mixes `agg` with a column, `agg` with `OVER`, a correlated `agg` sub-query that needs layers,
-`agg` without a `FETCH`, an unknown alias or measure, a table without a primary key, a column of the key or of a
+`agg` without a `FETCH`, an unknown alias or measure, a table without a primary key where the layers are needed, a column of the key or of a
 measure that is no attribute of the entity, a measure with a result type the padding is not written for (needs a
 concept: INTEGER, DECIMAL, FLOAT, TEXT, DATE, TIMESTAMP, BOOLEAN; a `count` needs none).
 A measure that passes through blocks: a column of a block that holds a measure used as a value (in a `FILTER` of a later

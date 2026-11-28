@@ -41,8 +41,9 @@ import java.util.regex.Pattern;
  *
  * <p>Not checked, on purpose: whether the table has a primary key. A measure counts each row of its
  * table once, and the key is the identity of the row, but a model may state it another way (a
- * unique key, for one). Whoever evaluates the measure needs an identity and refuses the one that
- * has none, where it can say so in the words of the query.
+ * unique key, for one). Whoever evaluates the measure needs an identity where the layers are
+ * written (the plain form needs none) and refuses the one that has none there, in the words of the
+ * query.
  */
 public final class MeasureCheck {
 

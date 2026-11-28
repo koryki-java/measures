@@ -437,7 +437,11 @@ class AggRewriterFixturesTest extends FixturesTest {
     }
 
     private void refusedWith(String kql, String part) {
-        var rw = rewriter.rewrite(kql);
+        refusedWith(rewriter, kql, part);
+    }
+
+    private void refusedWith(AggRewriter r, String kql, String part) {
+        var rw = r.rewrite(kql);
         org.junit.jupiter.api.Assertions.assertFalse(rw.ok(), kql);
         org.junit.jupiter.api.Assertions.assertTrue(
                 rw.violations().toString().contains(part), rw.violations().toString());
@@ -597,5 +601,73 @@ class AggRewriterFixturesTest extends FixturesTest {
                 rw.kql().contains("VIA same_department + dept aggj1_1")
                         || rw.kql().contains(" + dept aggj1_1"),
                 rw.kql());
+    }
+
+    private AggRewriter withBonusMeasure() {
+        var copy = new ai.koryki.measure.catalog.MeasureCatalog();
+        measures.getTables()
+                .forEach((k, v) -> copy.getTables().put(k, new java.util.ArrayList<>(v)));
+        var m = new ai.koryki.measure.catalog.Measure("bonus_sal", "sum(sal)");
+        var c = new ai.koryki.catalog.schema.Concept();
+        c.setTypeFamily("DECIMAL");
+        m.setConcept(c);
+        ai.koryki.measure.Measures.add(copy, "bonus", m);
+        return new AggRewriter(schema, model, copy);
+    }
+
+    /**
+     * The catalog declares all four columns of bonus as its key (each row is distinct); here it is
+     * a table with no key, as the database has it. Restored afterwards: the schema is shared.
+     */
+    private void withBonusKeyless(Runnable test) {
+        var columns = schema.getTable("bonus").orElseThrow().getColumns();
+        List<Integer> saved = columns.stream().map(c -> c.getPkPos()).toList();
+        columns.forEach(c -> c.setPkPos(0));
+        try {
+            test.run();
+        } finally {
+            for (int i = 0; i < columns.size(); i++) {
+                columns.get(i).setPkPos(saved.get(i));
+            }
+        }
+    }
+
+    @Test
+    void aTableWithoutAKeyIsReadWhenTheQueryNeedsNoIdentity() {
+        withBonusKeyless(this::bonusPlain);
+    }
+
+    private void bonusPlain() {
+        // bonus has no primary key; the plain form counts its rows as they are
+        AggRewriter r = withBonusMeasure();
+        var rw = r.rewrite("FIND bonus b FETCH b.job job ASC, agg(b.bonus_sal) s");
+        org.junit.jupiter.api.Assertions.assertTrue(rw.ok(), () -> "" + rw.violations());
+        org.junit.jupiter.api.Assertions.assertFalse(rw.kql().contains("aggd"), rw.kql());
+        // the layers cannot be written for it: no identity
+        org.junit.jupiter.api.Assertions.assertFalse(
+                r.layered().rewrite("FIND bonus b FETCH b.job job, agg(b.bonus_sal) s").ok());
+        sameRowsAsPlainQuery(
+                r,
+                "FIND bonus b FETCH b.job job ASC, agg(b.bonus_sal) s",
+                "FIND bonus b FETCH b.job job ASC, sum(b.sal) s");
+    }
+
+    @Test
+    void aTableWithoutAKeyIsRefusedWhereTheLayersNeedItsIdentity() {
+        withBonusKeyless(this::bonusRefused);
+    }
+
+    private void bonusRefused() {
+        AggRewriter r = withBonusMeasure();
+        // ROLLUP, an optional link and a link that repeats the rows need the layers
+        for (String kql :
+                List.of(
+                        "FIND bonus b FETCH b.job job, agg(b.bonus_sal) s ROLLUP",
+                        "FIND bonus b, b VIA fk_bonus_emp + emp e FETCH e.job job,"
+                                + " agg(b.bonus_sal) s",
+                        "FIND bonus b, b VIA fk_bonus_emp emp e FETCH e.job job,"
+                                + " agg(b.bonus_sal) s")) {
+            refusedWith(r, kql, "has no primary key");
+        }
     }
 }

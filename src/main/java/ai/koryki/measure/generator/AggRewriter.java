@@ -406,6 +406,7 @@ public final class AggRewriter {
         final Entity entity;
         final Table table;
         final List<String> identity = new ArrayList<>(); // attribute names
+        boolean keyless; // the table has no primary key: no identity, so no layers
         final Map<String, String> args = new LinkedHashMap<>(); // attribute -> cN
         final List<Use> uses = new ArrayList<>();
         // the tables its measures read besides their own, by "via entity": see MeasureJoin
@@ -612,6 +613,22 @@ public final class AggRewriter {
             // an alias of the query around it. A correlated select therefore stays where it is,
             // in the plain form, or is refused.
             direct = (shortcuts || correlated) && !rollup && fanOutFree();
+            if (!direct) {
+                for (Layer l : layers.values()) {
+                    if (l.keyless) {
+                        focus = l.uses.get(0).call;
+                        throw new Refusal(
+                                "table '"
+                                        + l.table.getName()
+                                        + "' has no primary key: the rows its measures count have"
+                                        + " no identity, which this query needs (a link that can"
+                                        + " repeat the rows, an optional link, ROLLUP, or"
+                                        + " measures of several tables). Without it only a query"
+                                        + " whose links lead to one row of each table can read"
+                                        + " them");
+                    }
+                }
+            }
             if (correlated && !direct) {
                 throw new Refusal(
                         "a sub-query that reads an alias of the query around it (correlated) is"
@@ -894,13 +911,10 @@ public final class AggRewriter {
                                 .filter(c -> c.getPkPos() > 0)
                                 .sorted(Comparator.comparingInt(Column::getPkPos))
                                 .toList();
-                if (pk.isEmpty()) {
-                    throw new Refusal(
-                            "table '"
-                                    + layer.table.getName()
-                                    + "' has no primary key: the rows its measures count have no"
-                                    + " identity");
-                }
+                // Without a key the rows have no identity. The layers need one (a DISTINCT of it
+                // counts each row once); the plain form, which has no DISTINCT, does not. So this
+                // is decided after the form is: see run0().
+                layer.keyless = pk.isEmpty();
                 for (Column c : pk) {
                     layer.identity.add(attribute(layer, c.getName()).getName());
                 }
