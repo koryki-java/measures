@@ -620,7 +620,8 @@ public final class AggRewriter {
                         throw new Refusal(
                                 "table '"
                                         + l.table.getName()
-                                        + "' has no primary key: the rows its measures count have"
+                                        + "' has no primary key, nor a unique key over NOT NULL columns"
+                                        + " that the entity exposes: the rows its measures count have"
                                         + " no identity, which this query needs (a link that can"
                                         + " repeat the rows, an optional link, ROLLUP, or"
                                         + " measures of several tables). Without it only a query"
@@ -906,18 +907,23 @@ public final class AggRewriter {
         private void prepare() {
             for (Layer layer : layers.values()) {
                 focus = layer.uses.isEmpty() ? select : layer.uses.get(0).call;
-                List<Column> pk =
-                        layer.table.getColumns().stream()
-                                .filter(c -> c.getPkPos() > 0)
-                                .sorted(Comparator.comparingInt(Column::getPkPos))
-                                .toList();
-                // Without a key the rows have no identity. The layers need one (a DISTINCT of it
-                // counts each row once); the plain form, which has no DISTINCT, does not. So this
-                // is decided after the form is: see run0().
-                layer.keyless = pk.isEmpty();
-                for (Column c : pk) {
-                    layer.identity.add(attribute(layer, c.getName()).getName());
+                // The identity of a row: the primary key, else a unique key over NOT NULL columns
+                // (core's Tables.identifying), the first whose columns the entity exposes. Without
+                // one the table is read in the plain form only: that has no DISTINCT of the
+                // identity, and the layers refuse it (see run0()).
+                for (List<String> key : Tables.identifying(layer.table)) {
+                    try {
+                        List<String> names = new ArrayList<>();
+                        for (String column : key) {
+                            names.add(attribute(layer, column).getName());
+                        }
+                        layer.identity.addAll(names);
+                        break;
+                    } catch (Refusal notExposed) {
+                        // try the next key
+                    }
                 }
+                layer.keyless = layer.identity.isEmpty();
                 for (Use u : layer.uses) {
                     join(layer, u);
                     KQLParser.ExpressionContext e = parsed(u.measure);

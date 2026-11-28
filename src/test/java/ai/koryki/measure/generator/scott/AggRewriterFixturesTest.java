@@ -670,4 +670,37 @@ class AggRewriterFixturesTest extends FixturesTest {
             refusedWith(r, kql, "has no primary key");
         }
     }
+
+    @Test
+    void aUniqueKeyOfColumnsThatAreNotNullIsTheIdentityOfATableWithoutAPrimaryKey() {
+        var table = schema.getTable("bonus").orElseThrow();
+        var savedIndexes = table.getIndexes();
+        var unique = new ai.koryki.catalog.schema.Index();
+        unique.setName("bonus_all");
+        unique.setUnique(true);
+        unique.setKeys(
+                table.getColumns().stream()
+                        .map(c -> new ai.koryki.catalog.schema.IndexKey(c.getName(), null, null))
+                        .toList());
+        table.setIndexes(List.of(unique));
+        try {
+            withBonusKeyless(
+                    () -> {
+                        AggRewriter r = withBonusMeasure();
+                        // ROLLUP needs the layers, and the layers have an identity now
+                        var rw =
+                                r.rewrite(
+                                        "FIND bonus b FETCH b.job job, agg(b.bonus_sal) s ROLLUP");
+                        org.junit.jupiter.api.Assertions.assertTrue(
+                                rw.ok(), () -> "" + rw.violations());
+                        org.junit.jupiter.api.Assertions.assertTrue(
+                                rw.kql().contains("FETCH DISTINCT"), rw.kql());
+                        org.junit.jupiter.api.Assertions.assertEquals(
+                                csv("FIND bonus b FETCH b.job job, sum(b.sal) s ROLLUP"),
+                                csv(rw.kql()));
+                    });
+        } finally {
+            table.setIndexes(savedIndexes);
+        }
+    }
 }
