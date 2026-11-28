@@ -479,4 +479,37 @@ class AggRewriterFixturesTest extends FixturesTest {
                 "FIND emp e FETCH e.deptno deptno, sum(e.sal) pay"
                         + " UNIONALL FIND emp e FETCH e.deptno deptno, sum(e.sal) pay");
     }
+
+    @Test
+    void aMeasureThatJoinsIsExpandedNotKeptInTheBlocks() {
+        // the measure reads a joined table, so a block cannot fetch "the value": the blocks are
+        // expanded into one query, and the rows are those of the plain query
+        AggRewriter r = withJoinMeasure("sum(sal * d.deptno)", "same_department", "dept");
+        String kql =
+                "WITH a AS (FIND emp e FETCH e.deptno deptno, e.sal_x x)"
+                        + " FIND a u FETCH u.deptno deptno ASC, agg(u.x) x";
+        var rw = r.rewrite(kql);
+        org.junit.jupiter.api.Assertions.assertTrue(rw.ok(), () -> "" + rw.violations());
+        org.junit.jupiter.api.Assertions.assertFalse(rw.kql().contains("WITH\na AS"), rw.kql());
+        org.junit.jupiter.api.Assertions.assertFalse(rw.kql().contains("sum(u."), rw.kql());
+        sameRowsAsPlainQuery(
+                r,
+                kql,
+                "FIND emp e, e VIA same_department dept d"
+                        + " FETCH e.deptno deptno ASC, sum(e.sal * d.deptno) x");
+        // flat() gives the same query: nothing to keep
+        org.junit.jupiter.api.Assertions.assertEquals(rw.kql(), r.flat().rewrite(kql).kql());
+    }
+
+    @Test
+    void aSimpleMeasureKeepsTheBlocksAndFlatExpandsThem() {
+        String kql =
+                "WITH a AS (FIND emp e FETCH e.deptno deptno, e.sum_sal pay)"
+                        + " FIND a u FETCH u.deptno deptno ASC, agg(u.pay) pay";
+        var kept = rewriter.rewrite(kql);
+        var flat = rewriter.flat().rewrite(kql);
+        org.junit.jupiter.api.Assertions.assertTrue(kept.kql().contains("sum(u.pay)"), kept.kql());
+        org.junit.jupiter.api.Assertions.assertFalse(flat.kql().contains("WITH"), flat.kql());
+        org.junit.jupiter.api.Assertions.assertEquals(csv(flat.kql()), csv(kept.kql()));
+    }
 }

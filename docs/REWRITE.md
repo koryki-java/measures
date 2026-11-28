@@ -307,14 +307,18 @@ data in DuckDB only, so the derived and the joined measures are also in the Nort
 16 queries, and all 16 pass on SQL Server, Snowflake, PostgreSQL, MariaDB, Oracle, Trino and SQLite (2026-11-28; the
 rows equal the DuckDB rows).
 
-## What the first version refuses
+## What the rewriter refuses
 
 `FETCH DISTINCT` with `ROLLUP`,
 a plain aggregate next to `agg`, a `FETCH` item that mixes `agg` with a column, `agg` with `OVER`, a correlated `agg` sub-query that needs layers,
 `agg` without a `FETCH`, an unknown alias or measure, a table without a primary key, a column of the key or of a
 measure that is no attribute of the entity, a measure with a result type the padding is not written for (needs a
 concept: INTEGER, DECIMAL, FLOAT, TEXT, DATE, TIMESTAMP, BOOLEAN; a `count` needs none).
+A measure that passes through blocks: a column of a block that holds a measure used as a value (in a `FILTER` of a later
+block or of the select that evaluates it; it is evaluated with `agg()` only), a block that aggregates, is `DISTINCT`, has
+`ROLLUP` or a limit or is a set operation, a block column that does not exist, and a block that is linked to other
+sources in the select that reads `agg()` over it.
 
 Not checked yet: the typed NULLs other than integer and decimal on the dialects, the SCOTT and TPC-DS corpora on any
-dialect but DuckDB, and the entity-to-table name
+dialect but DuckDB, `COUNT(DISTINCT x)` and ordered-set aggregates as measures, large data, and the entity-to-table name
 mapping beyond `Entity.table`.
