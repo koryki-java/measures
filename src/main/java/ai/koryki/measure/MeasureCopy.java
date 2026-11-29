@@ -19,6 +19,7 @@ package ai.koryki.measure;
 import ai.koryki.catalog.SchemaCopy;
 import ai.koryki.measure.catalog.Measure;
 import ai.koryki.measure.catalog.MeasureCatalog;
+import ai.koryki.measure.catalog.TableMeasures;
 
 /** Copies of the measure classes, kept off the classes as core keeps its own. */
 public final class MeasureCopy {
@@ -27,10 +28,13 @@ public final class MeasureCopy {
 
     public static MeasureCatalog deepCopy(MeasureCatalog catalog) {
         MeasureCatalog copy = new MeasureCatalog();
-        catalog.getTables()
-                .forEach(
-                        (table, measures) ->
-                                measures.forEach(m -> Measures.add(copy, table, deepCopy(m))));
+        for (TableMeasures entry : catalog.getTables()) {
+            TableMeasures c = new TableMeasures();
+            c.setTable(entry.getTable());
+            c.setQualifier(entry.getQualifier());
+            entry.getMeasures().forEach(m -> c.getMeasures().add(deepCopy(m)));
+            copy.getTables().add(c);
+        }
         return copy;
     }
 

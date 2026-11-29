@@ -16,14 +16,17 @@
  */
 package ai.koryki.measure;
 
+import ai.koryki.catalog.Tables;
 import ai.koryki.catalog.schema.Column;
 import ai.koryki.catalog.schema.Schema;
 import ai.koryki.catalog.schema.Table;
+import ai.koryki.catalog.schema.TableIdentifier;
 import ai.koryki.catalog.types.ConceptResolver;
 import ai.koryki.catalog.types.TypeDescriptorParser;
 import ai.koryki.measure.catalog.Measure;
 import ai.koryki.measure.catalog.MeasureCatalog;
 import ai.koryki.measure.catalog.MeasureJoin;
+import ai.koryki.measure.catalog.TableMeasures;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -56,18 +59,22 @@ public final class MeasureCheck {
      * @throws IllegalArgumentException for the first mistake, naming the table and the measure
      */
     public static void check(Schema schema, MeasureCatalog catalog) {
-        for (var entry : catalog.getTables().entrySet()) {
+        Set<TableIdentifier> listed = new HashSet<>();
+        for (TableMeasures entry : catalog.getTables()) {
+            TableIdentifier id = Measures.identifier(entry);
+            if (!listed.add(id)) {
+                throw new IllegalArgumentException(
+                        "measures of table '" + Tables.text(id) + "': the table is listed twice");
+            }
             Optional<Table> table =
-                    schema.getTables() == null
-                            ? Optional.empty()
-                            : schema.getTables().stream()
-                                    .filter(t -> entry.getKey().equals(t.getName()))
-                                    .findFirst();
+                    schema.getTables() == null ? Optional.empty() : Tables.find(schema, id);
             if (table.isEmpty()) {
                 throw new IllegalArgumentException(
-                        "measures of table '" + entry.getKey() + "': the schema has no such table");
+                        "measures of table '"
+                                + Tables.text(id)
+                                + "': the schema has no such table");
             }
-            check(schema, table.get(), entry.getValue());
+            check(schema, table.get(), entry.getMeasures());
         }
     }
 

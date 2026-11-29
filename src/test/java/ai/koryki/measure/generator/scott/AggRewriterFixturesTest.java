@@ -1,6 +1,7 @@
 package ai.koryki.measure.generator.scott;
 
 import ai.koryki.catalog.CatalogLoader;
+import ai.koryki.catalog.Tables;
 import ai.koryki.catalog.domain.Model;
 import ai.koryki.catalog.schema.Schema;
 import ai.koryki.databases.cases.ListWithSqlResult;
@@ -118,9 +119,7 @@ class AggRewriterFixturesTest extends FixturesTest {
 
     /** A derived measure (spike): a stored ratio of two measures of two tables. */
     private AggRewriter withDerived(String expression) {
-        var copy = new ai.koryki.measure.catalog.MeasureCatalog();
-        measures.getTables()
-                .forEach((k, v) -> copy.getTables().put(k, new java.util.ArrayList<>(v)));
+        var copy = ai.koryki.measure.MeasureCopy.deepCopy(measures);
         ai.koryki.measure.Measures.add(
                 copy, "emp", new ai.koryki.measure.catalog.Measure("sal_per_dept", expression));
         return new AggRewriter(schema, model, copy);
@@ -155,9 +154,7 @@ class AggRewriterFixturesTest extends FixturesTest {
         var c = new ai.koryki.catalog.schema.Concept();
         c.setTypeFamily("TEXT");
         bad.setConcept(c);
-        var copy = new ai.koryki.measure.catalog.MeasureCatalog();
-        measures.getTables()
-                .forEach((k, v) -> copy.getTables().put(k, new java.util.ArrayList<>(v)));
+        var copy = ai.koryki.measure.MeasureCopy.deepCopy(measures);
         ai.koryki.measure.Measures.add(copy, "emp", bad);
         var rb = new AggRewriter(schema, model, copy);
         org.junit.jupiter.api.Assertions.assertThrows(
@@ -185,9 +182,7 @@ class AggRewriterFixturesTest extends FixturesTest {
     }
 
     private AggRewriter withJoinMeasure(String expression, String via, String entity) {
-        var copy = new ai.koryki.measure.catalog.MeasureCatalog();
-        measures.getTables()
-                .forEach((k, v) -> copy.getTables().put(k, new java.util.ArrayList<>(v)));
+        var copy = ai.koryki.measure.MeasureCopy.deepCopy(measures);
         var m = new ai.koryki.measure.catalog.Measure("sal_x", expression);
         m.setJoins(List.of(new ai.koryki.measure.catalog.MeasureJoin("d", entity, via)));
         var c = new ai.koryki.catalog.schema.Concept();
@@ -331,9 +326,7 @@ class AggRewriterFixturesTest extends FixturesTest {
     @Test
     void aMeasureCanJoinAChainOfTablesItMeetsOnce() {
         // a pet has one owner, the owner one department: pet to emp to dept
-        var copy = new ai.koryki.measure.catalog.MeasureCatalog();
-        measures.getTables()
-                .forEach((k, v) -> copy.getTables().put(k, new java.util.ArrayList<>(v)));
+        var copy = ai.koryki.measure.MeasureCopy.deepCopy(measures);
         var m =
                 new ai.koryki.measure.catalog.Measure(
                         "pets_dallas", "count(case(d.loc = 'DALLAS', pname))");
@@ -361,9 +354,7 @@ class AggRewriterFixturesTest extends FixturesTest {
 
     @Test
     void aJoinThatStartsFromAnUnknownAliasIsRefused() {
-        var copy = new ai.koryki.measure.catalog.MeasureCatalog();
-        measures.getTables()
-                .forEach((k, v) -> copy.getTables().put(k, new java.util.ArrayList<>(v)));
+        var copy = ai.koryki.measure.MeasureCopy.deepCopy(measures);
         var m = new ai.koryki.measure.catalog.Measure("x", "count(d.loc)");
         m.setJoins(
                 List.of(
@@ -604,9 +595,7 @@ class AggRewriterFixturesTest extends FixturesTest {
     }
 
     private AggRewriter withBonusMeasure() {
-        var copy = new ai.koryki.measure.catalog.MeasureCatalog();
-        measures.getTables()
-                .forEach((k, v) -> copy.getTables().put(k, new java.util.ArrayList<>(v)));
+        var copy = ai.koryki.measure.MeasureCopy.deepCopy(measures);
         var m = new ai.koryki.measure.catalog.Measure("bonus_sal", "sum(sal)");
         var c = new ai.koryki.catalog.schema.Concept();
         c.setTypeFamily("DECIMAL");
@@ -620,7 +609,7 @@ class AggRewriterFixturesTest extends FixturesTest {
      * a table with no key, as the database has it. Restored afterwards: the schema is shared.
      */
     private void withBonusKeyless(Runnable test) {
-        var columns = schema.getTable("bonus").orElseThrow().getColumns();
+        var columns = Tables.find(schema, "bonus").orElseThrow().getColumns();
         List<Integer> saved = columns.stream().map(c -> c.getPkPos()).toList();
         columns.forEach(c -> c.setPkPos(0));
         try {
@@ -673,7 +662,7 @@ class AggRewriterFixturesTest extends FixturesTest {
 
     @Test
     void aUniqueKeyOfColumnsThatAreNotNullIsTheIdentityOfATableWithoutAPrimaryKey() {
-        var table = schema.getTable("bonus").orElseThrow();
+        var table = Tables.find(schema, "bonus").orElseThrow();
         var savedIndexes = table.getIndexes();
         var unique = new ai.koryki.catalog.schema.Index();
         unique.setName("bonus_all");

@@ -8,6 +8,7 @@ import ai.koryki.catalog.schema.Column;
 import ai.koryki.catalog.schema.Concept;
 import ai.koryki.catalog.schema.Schema;
 import ai.koryki.catalog.schema.Table;
+import ai.koryki.catalog.schema.TableIdentifier;
 import ai.koryki.catalog.types.ConceptResolver;
 import ai.koryki.iql.functions.FunctionCatalog;
 import ai.koryki.iql.functions.FunctionDefinition;
@@ -142,7 +143,7 @@ public final class AggRewriter {
                 model.getEntity(entity)
                         .orElseThrow(
                                 () -> new IllegalArgumentException("unknown entity " + entity));
-        String table = e.getTable() != null ? e.getTable() : e.getName();
+        TableIdentifier table = Tables.identifier(e);
         Measure m =
                 Measures.find(measures, table, measure)
                         .orElseThrow(
@@ -206,7 +207,7 @@ public final class AggRewriter {
      */
     public void checkDeclaredType(String entity, String measure) {
         Entity e = model.getEntity(entity).orElseThrow();
-        String table = e.getTable() != null ? e.getTable() : e.getName();
+        TableIdentifier table = Tables.identifier(e);
         Measure m = Measures.find(measures, table, measure).orElseThrow();
         Concept c = m.getConcept();
         if (c == null && m.getConceptRef() != null) {
@@ -789,7 +790,7 @@ public final class AggRewriter {
             Entity entity =
                     model.getEntity(entityName)
                             .orElseThrow(() -> new Refusal("unknown entity '" + entityName + "'"));
-            String tableName = entity.getTable() != null ? entity.getTable() : entity.getName();
+            TableIdentifier tableName = Tables.identifier(entity);
             return Measures.find(measures, tableName, name)
                     .orElseThrow(
                             () ->
@@ -799,7 +800,7 @@ public final class AggRewriter {
                                                     + "."
                                                     + name
                                                     + "): table '"
-                                                    + tableName
+                                                    + Tables.text(tableName)
                                                     + "' has no measure '"
                                                     + name
                                                     + "'"));
@@ -809,7 +810,7 @@ public final class AggRewriter {
                 KQLParser.FunctionContext call, String alias, String name, Measure measure) {
             String entityName = entityOfAlias.get(alias);
             Entity entity = model.getEntity(entityName).orElseThrow();
-            String tableName = entity.getTable() != null ? entity.getTable() : entity.getName();
+            TableIdentifier tableName = Tables.identifier(entity);
             Layer layer =
                     layers.computeIfAbsent(
                             alias, a -> new Layer(layers.size() + 1, a, entity, table(tableName)));
@@ -895,11 +896,16 @@ public final class AggRewriter {
             derived.put(alias + "." + name, new Derived(m, e, q, leaves));
         }
 
-        private Table table(String name) {
+        private Table table(TableIdentifier name) {
             return schema.getTables().stream()
-                    .filter(t -> name.equals(t.getName()))
+                    .filter(t -> name.equals(Tables.identifier(t)))
                     .findFirst()
-                    .orElseThrow(() -> new Refusal("the catalog has no table '" + name + "'"));
+                    .orElseThrow(
+                            () ->
+                                    new Refusal(
+                                            "the catalog has no table '"
+                                                    + Tables.text(name)
+                                                    + "'"));
         }
 
         // ----- measures -> layers -----
@@ -967,8 +973,7 @@ public final class AggRewriter {
                                                                 + "unknown entity '"
                                                                 + j.getEntity()
                                                                 + "'"));
-                Table table =
-                        table(entity.getTable() != null ? entity.getTable() : entity.getName());
+                Table table = table(Tables.identifier(entity));
                 // the table it starts from: the measure's own, or the one of an earlier join
                 String fromAlias = layer.alias;
                 Table fromTable = layer.table;
@@ -984,7 +989,7 @@ public final class AggRewriter {
                     fromAlias = parent.alias();
                     fromTable = parent.table();
                 }
-                if (!toOneTables(fromTable.getName(), table.getName())) {
+                if (!toOneTables(Tables.identifier(fromTable), Tables.identifier(table))) {
                     throw new Refusal(
                             where
                                     + "'"
@@ -1196,7 +1201,7 @@ public final class AggRewriter {
             return todo.isEmpty() && seen.size() == entityOfAlias.size();
         }
 
-        private String tableOfAlias(String alias) {
+        private TableIdentifier tableOfAlias(String alias) {
             String entityName = entityOfAlias.get(alias);
             if (entityName == null) {
                 return null;
@@ -1204,7 +1209,7 @@ public final class AggRewriter {
             return model.getEntities().stream()
                     .filter(en -> entityName.equalsIgnoreCase(en.getName()))
                     .findFirst()
-                    .map(en -> en.getTable() != null ? en.getTable() : en.getName())
+                    .map(Tables::identifier)
                     .orElse(null);
         }
 
@@ -1217,13 +1222,27 @@ public final class AggRewriter {
             return toOneTables(tableOfAlias(near), tableOfAlias(far));
         }
 
-        private boolean toOneTables(String a, String b) {
-            if (a == null || b == null || a.equalsIgnoreCase(b)) {
+        /** The same table, names and qualifier parts compared without case. */
+        private static boolean sameTable(TableIdentifier a, TableIdentifier b) {
+            if (!a.name().equalsIgnoreCase(b.name())
+                    || a.qualifier().size() != b.qualifier().size()) {
+                return false;
+            }
+            for (int i = 0; i < a.qualifier().size(); i++) {
+                if (!a.qualifier().get(i).equalsIgnoreCase(b.qualifier().get(i))) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        private boolean toOneTables(TableIdentifier a, TableIdentifier b) {
+            if (a == null || b == null || sameTable(a, b)) {
                 return false;
             }
             Table target = null;
             for (Table t : schema.getTables()) {
-                if (b.equalsIgnoreCase(t.getName())) {
+                if (sameTable(b, Tables.identifier(t))) {
                     target = t;
                 }
             }
@@ -1233,11 +1252,11 @@ public final class AggRewriter {
             boolean found = false;
             for (var r : schema.getRelations()) {
                 boolean ab =
-                        a.equalsIgnoreCase(r.getStartTable())
-                                && b.equalsIgnoreCase(r.getEndTable());
+                        sameTable(a, Tables.startIdentifier(r))
+                                && sameTable(b, Tables.endIdentifier(r));
                 boolean ba =
-                        b.equalsIgnoreCase(r.getStartTable())
-                                && a.equalsIgnoreCase(r.getEndTable());
+                        sameTable(b, Tables.startIdentifier(r))
+                                && sameTable(a, Tables.endIdentifier(r));
                 if (!ab && !ba) {
                     continue;
                 }
@@ -1361,7 +1380,7 @@ public final class AggRewriter {
             Entity entity =
                     model.getEntity(entityName)
                             .orElseThrow(() -> new Refusal("unknown entity '" + entityName + "'"));
-            String tableName = entity.getTable() != null ? entity.getTable() : entity.getName();
+            TableIdentifier tableName = Tables.identifier(entity);
             Attribute a =
                     entity.getAttributes().stream()
                             .filter(x -> f.name.getText().equals(x.getName()))
@@ -1709,7 +1728,7 @@ public final class AggRewriter {
         private String tableOf(KQLParser.FunctionContext call) {
             if (derivedOf(call) != null) {
                 var f = call.argument(0).expression().field();
-                return tableOfAlias(f.alias.getText());
+                return Tables.text(tableOfAlias(f.alias.getText()));
             }
             return useOf(call).layer.table.getName();
         }
@@ -2227,7 +2246,7 @@ public final class AggRewriter {
             if (entity == null) {
                 return null;
             }
-            String tableName = entity.getTable() != null ? entity.getTable() : entity.getName();
+            TableIdentifier tableName = Tables.identifier(entity);
             var m = Measures.find(measures, tableName, next).orElse(null);
             if (m == null || (m.getJoins() != null && !m.getJoins().isEmpty())) {
                 return null;
@@ -2360,7 +2379,7 @@ public final class AggRewriter {
         if (entity == null) {
             return false;
         }
-        String table = entity.getTable() != null ? entity.getTable() : entity.getName();
+        TableIdentifier table = Tables.identifier(entity);
         return Measures.find(measures, table, e.field().name.getText()).isPresent();
     }
 

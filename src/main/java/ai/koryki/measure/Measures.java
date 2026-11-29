@@ -16,9 +16,11 @@
  */
 package ai.koryki.measure;
 
+import ai.koryki.catalog.Tables;
+import ai.koryki.catalog.schema.TableIdentifier;
 import ai.koryki.measure.catalog.Measure;
 import ai.koryki.measure.catalog.MeasureCatalog;
-import java.util.ArrayList;
+import ai.koryki.measure.catalog.TableMeasures;
 import java.util.List;
 import java.util.Optional;
 
@@ -31,23 +33,58 @@ public final class Measures {
     private Measures() {}
 
     /** The measures of the table, in the order they were written; none for a table without. */
-    public static List<Measure> of(MeasureCatalog catalog, String table) {
-        List<Measure> found = catalog.getTables().get(table);
-        return found == null ? List.of() : List.copyOf(found);
+    public static List<Measure> of(MeasureCatalog catalog, TableIdentifier table) {
+        return catalog.getTables().stream()
+                .filter(t -> identifier(t).equals(table))
+                .flatMap(t -> t.getMeasures().stream())
+                .toList();
     }
 
-    public static Optional<Measure> find(MeasureCatalog catalog, String table, String name) {
+    /** The measures of the table of this name that has no qualifier of its own. */
+    public static List<Measure> of(MeasureCatalog catalog, String table) {
+        return of(catalog, Tables.identifier(null, table));
+    }
+
+    public static Optional<Measure> find(
+            MeasureCatalog catalog, TableIdentifier table, String name) {
         return of(catalog, table).stream().filter(m -> name.equals(m.getName())).findFirst();
     }
 
+    public static Optional<Measure> find(MeasureCatalog catalog, String table, String name) {
+        return find(catalog, Tables.identifier(null, table), name);
+    }
+
     /** Adds the measure to the table, which is created if it is new; returns the catalog. */
-    public static MeasureCatalog add(MeasureCatalog catalog, String table, Measure measure) {
-        catalog.getTables().computeIfAbsent(table, k -> new ArrayList<>()).add(measure);
+    public static MeasureCatalog add(
+            MeasureCatalog catalog, TableIdentifier table, Measure measure) {
+        TableMeasures entry =
+                catalog.getTables().stream()
+                        .filter(t -> identifier(t).equals(table))
+                        .findFirst()
+                        .orElseGet(
+                                () -> {
+                                    TableMeasures created = new TableMeasures();
+                                    created.setTable(table.name());
+                                    created.setQualifier(
+                                            table.qualifier().isEmpty() ? null : table.qualifier());
+                                    catalog.getTables().add(created);
+                                    return created;
+                                });
+        entry.getMeasures().add(measure);
         return catalog;
+    }
+
+    public static MeasureCatalog add(MeasureCatalog catalog, String table, Measure measure) {
+        return add(catalog, Tables.identifier(null, table), measure);
+    }
+
+    /** The table an entry of the catalog is about. */
+    public static TableIdentifier identifier(TableMeasures entry) {
+        return Tables.identifier(entry.getQualifier(), entry.getTable());
     }
 
     /** True if no table has a measure. */
     public static boolean isEmpty(MeasureCatalog catalog) {
-        return catalog.getTables().values().stream().allMatch(List::isEmpty);
+        return catalog.getTables().stream().allMatch(t -> t.getMeasures().isEmpty());
     }
 }

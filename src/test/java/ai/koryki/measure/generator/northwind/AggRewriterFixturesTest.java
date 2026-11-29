@@ -15,7 +15,6 @@ import ai.koryki.duckdb.SqlQueryRenderer;
 import ai.koryki.kql.Engine;
 import ai.koryki.kql.EngineBuilder;
 import ai.koryki.kql.HeaderInfo;
-import ai.koryki.measure.catalog.Measure;
 import ai.koryki.measure.catalog.MeasureCatalog;
 import ai.koryki.measure.generator.AggRewriter;
 import ai.koryki.measure.generator.FixturesTest;
@@ -324,7 +323,7 @@ class AggRewriterFixturesTest extends FixturesTest {
         MeasureCatalog broken =
                 new MeasureCatalog() {
                     @Override
-                    public java.util.Map<String, java.util.List<Measure>> getTables() {
+                    public java.util.List<ai.koryki.measure.catalog.TableMeasures> getTables() {
                         throw new IllegalStateException("boom");
                     }
                 };

@@ -37,18 +37,25 @@ that, at read, naming the table.
 
 ```json
 {
-  "tables": {
-    "orders": [
-      {
-        "name": "revenue",
-        "label": "Revenue",
-        "expression": "sum(unit_price * quantity)",
-        "conceptRef": "money"
-      }
-    ]
-  }
+  "tables": [
+    {
+      "table": "orders",
+      "measures": [
+        {
+          "name": "revenue",
+          "label": "Revenue",
+          "expression": "sum(unit_price * quantity)",
+          "conceptRef": "money"
+        }
+      ]
+    }
+  ]
 }
 ```
+
+One entry per table. A table with a qualifier of its own (`Table.qualifier` in the catalog) says it with
+`"qualifier": ["archive"]` next to `table`, so the same table name in two schemas has measures of its
+own. The older form, an object from table name to measures, is still read and never written.
 
 | Field | Description |
 |---|---|

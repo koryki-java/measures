@@ -16,33 +16,37 @@
  */
 package ai.koryki.measure.catalog;
 
-import java.util.LinkedHashMap;
+import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 
 /**
- * The measures of a catalog, by the name of the table they belong to. Kept beside the catalog
- * ({@code db.json}), not in it, so that they are not tied to the classes of core ({@code Table} is
- * not extended), survive a catalog that is written again, and change without a release of core.
+ * The measures of a catalog, by the table they belong to. Kept beside the catalog ({@code
+ * db.json}), not in it, so that they are not tied to the classes of core ({@code Table} is not
+ * extended), survive a catalog that is written again, and change without a release of core.
  *
- * <p>In JSON:
+ * <p>In JSON, one entry per table, the qualifier only for a table that has one of its own:
  *
  * <pre>
- * { "tables": { "orders": [ { "name": "revenue", "expression": "sum(amount)" } ] } }
+ * { "tables": [
+ *     { "table": "orders", "measures": [ { "name": "revenue", "expression": "sum(amount)" } ] },
+ *     { "table": "orders", "qualifier": ["archive"], "measures": [ ... ] } ] }
  * </pre>
+ *
+ * <p>The older form, an object from table name to measures, is still read (see {@code
+ * MeasureCatalogLoader}) and never written.
  *
  * <p>Plain data, like the classes of {@code ai.koryki.catalog.schema}: no logic. Reading, writing,
  * copying, checking against a schema and looking measures up are in {@code ai.koryki.measure}.
  */
 public class MeasureCatalog {
 
-    private Map<String, List<Measure>> tables = new LinkedHashMap<>();
+    private List<TableMeasures> tables = new ArrayList<>();
 
-    public Map<String, List<Measure>> getTables() {
+    public List<TableMeasures> getTables() {
         return tables;
     }
 
-    public void setTables(Map<String, List<Measure>> tables) {
+    public void setTables(List<TableMeasures> tables) {
         this.tables = tables;
     }
 }

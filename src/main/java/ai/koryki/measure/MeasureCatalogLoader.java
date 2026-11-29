@@ -26,8 +26,11 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 /**
  * Reads and writes a {@link MeasureCatalog}. A catalog is read against the schema it belongs to and
@@ -49,12 +52,33 @@ public final class MeasureCatalogLoader {
                     .build();
 
     public static MeasureCatalog read(String json, Schema schema) {
-        MeasureCatalog catalog = JSON.readValue(json, MeasureCatalog.class);
+        MeasureCatalog catalog =
+                JSON.treeToValue(listed(JSON.readTree(json)), MeasureCatalog.class);
         if (catalog.getTables() == null) {
-            catalog.setTables(new java.util.LinkedHashMap<>());
+            catalog.setTables(new java.util.ArrayList<>());
         }
         MeasureCheck.check(schema, catalog);
         return catalog;
+    }
+
+    /**
+     * The older form of a catalog, {@code "tables": {"orders": [...]}}, as the list of entries it
+     * is now: one entry per name, with no qualifier.
+     */
+    private static JsonNode listed(JsonNode root) {
+        JsonNode tables = root.get("tables");
+        if (tables == null || !tables.isObject() || !(root instanceof ObjectNode object)) {
+            return root;
+        }
+        ArrayNode entries = JSON.createArrayNode();
+        for (var field : tables.properties()) {
+            ObjectNode entry = JSON.createObjectNode();
+            entry.put("table", field.getKey());
+            entry.set("measures", field.getValue());
+            entries.add(entry);
+        }
+        object.set("tables", entries);
+        return object;
     }
 
     public static MeasureCatalog read(InputStream in, Schema schema) {

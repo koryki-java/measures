@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import ai.koryki.catalog.CatalogLoader;
 import ai.koryki.catalog.schema.Schema;
+import ai.koryki.catalog.schema.TableIdentifier;
 import ai.koryki.measure.catalog.Measure;
 import ai.koryki.measure.catalog.MeasureCatalog;
 import java.io.ByteArrayInputStream;
@@ -309,5 +310,85 @@ class MeasureCatalogTest {
                         SCHEMA);
 
         assertEquals(1, Measures.of(catalog, "notes").size());
+    }
+
+    private static final Schema TWO =
+            CatalogLoader.readSchemaJson(
+                    "{ \"name\": \"d\", \"relations\": [], \"tables\": ["
+                            + " { \"name\": \"orders\", \"columns\": [ { \"name\": \"id\","
+                            + " \"concept\": { \"typeFamily\": \"INTEGER\" } } ] },"
+                            + " { \"name\": \"orders\", \"qualifier\": [\"archive\"],"
+                            + " \"columns\": [ { \"name\": \"id\","
+                            + " \"concept\": { \"typeFamily\": \"INTEGER\" } } ] } ] }");
+
+    private static final String LIST =
+            "{ \"tables\": ["
+                    + " { \"table\": \"orders\", \"measures\": [ { \"name\": \"n\","
+                    + " \"expression\": \"count(*)\" } ] },"
+                    + " { \"table\": \"orders\", \"qualifier\": [\"archive\"],"
+                    + " \"measures\": [ { \"name\": \"m\", \"expression\": \"count(*)\" } ] }"
+                    + " ] }";
+
+    @Test
+    void theSameTableNameInTwoSchemasHasMeasuresOfItsOwn() {
+        MeasureCatalog catalog = MeasureCatalogLoader.read(LIST, TWO);
+        TableIdentifier plain = new TableIdentifier(java.util.List.of(), "orders");
+        TableIdentifier archive = new TableIdentifier(java.util.List.of("archive"), "orders");
+
+        assertEquals(1, Measures.of(catalog, plain).size());
+        assertTrue(Measures.find(catalog, plain, "n").isPresent());
+        assertTrue(Measures.find(catalog, plain, "m").isEmpty());
+        assertTrue(Measures.find(catalog, archive, "m").isPresent());
+        // by name alone is the table without a qualifier
+        assertTrue(Measures.find(catalog, "orders", "n").isPresent());
+    }
+
+    @Test
+    void theCatalogIsWrittenAsAListAndReadBack() {
+        MeasureCatalog catalog = MeasureCatalogLoader.read(LIST, TWO);
+        String json = MeasureCatalogLoader.toJson(catalog);
+
+        assertTrue(json.contains("\"tables\" : ["), json);
+        assertTrue(json.contains("\"qualifier\""), json);
+        MeasureCatalog again = MeasureCatalogLoader.read(json, TWO);
+        assertEquals(2, again.getTables().size());
+        assertTrue(
+                Measures.find(
+                                again,
+                                new TableIdentifier(java.util.List.of("archive"), "orders"),
+                                "m")
+                        .isPresent());
+        // a copy keeps the qualifier
+        assertEquals(
+                java.util.List.of("archive"),
+                MeasureCopy.deepCopy(again).getTables().get(1).getQualifier());
+    }
+
+    @Test
+    void aTableOfAQualifierThatIsNotInTheSchemaIsRefused() {
+        String json =
+                "{ \"tables\": [ { \"table\": \"orders\", \"qualifier\": [\"nowhere\"],"
+                        + " \"measures\": [ { \"name\": \"n\", \"expression\": \"count(*)\" } ] } ] }";
+
+        String message =
+                assertThrows(
+                                IllegalArgumentException.class,
+                                () -> MeasureCatalogLoader.read(json, TWO))
+                        .getMessage();
+        assertTrue(message.contains("nowhere.orders"), message);
+    }
+
+    @Test
+    void aTableListedTwiceIsRefused() {
+        String json =
+                "{ \"tables\": [ { \"table\": \"orders\", \"measures\": [] },"
+                        + " { \"table\": \"orders\", \"measures\": [] } ] }";
+
+        String message =
+                assertThrows(
+                                IllegalArgumentException.class,
+                                () -> MeasureCatalogLoader.read(json, TWO))
+                        .getMessage();
+        assertTrue(message.contains("listed twice"), message);
     }
 }
