@@ -21,6 +21,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.TestInstance;
@@ -51,7 +53,17 @@ import org.junit.jupiter.params.provider.MethodSource;
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 public abstract class FixturesTest {
 
+    /** The schema of the corpus's measures queries; {@link #schemas()} may name more. */
     private static final String SCHEMA = "measures";
+
+    /**
+     * The query directories of the corpus that are run, each a schema of its own with goldens under
+     * {@code expected/*}{@code /<schema>/}. {@code measures} always; a corpus may add more, such as
+     * {@code ossie} for the queries that belong to a discussion of Apache Ossie.
+     */
+    protected List<String> schemas() {
+        return List.of(SCHEMA);
+    }
 
     /** The rewriter for the catalog the corpus is about. */
     protected abstract AggRewriter rewriter();
@@ -73,16 +85,31 @@ public abstract class FixturesTest {
     }
 
     Stream<Path> queries() throws IOException {
-        try (Stream<Path> walk = Files.walk(Fixtures.queries(SCHEMA))) {
-            // collected: the walk must be closed before the tests run
-            return walk.filter(p -> p.toString().endsWith(".kql")).sorted().toList().stream();
+        List<Path> all = new ArrayList<>();
+        for (String schema : schemas()) {
+            Path root = Fixtures.queries(schema);
+            if (!Files.isDirectory(root)) {
+                continue;
+            }
+            try (Stream<Path> walk = Files.walk(root)) {
+                // collected: the walk must be closed before the tests run
+                all.addAll(walk.filter(p -> p.toString().endsWith(".kql")).sorted().toList());
+            }
         }
+        return all.stream();
+    }
+
+    /** The schema a query file belongs to: the directory below {@code queries/kql} it is in. */
+    private static String schemaOf(Path file) {
+        Path kql = Fixtures.queries(SCHEMA).getParent();
+        return kql.relativize(file).getName(0).toString();
     }
 
     @ParameterizedTest(name = "{0}")
     @MethodSource("queries")
     void eachQuery(Path file) throws IOException {
-        Path root = Fixtures.queries(SCHEMA);
+        String schema = schemaOf(file);
+        Path root = Fixtures.queries(schema);
         String name = strip(root.relativize(file).toString());
         String kql = Files.readString(file);
         Rewritten r = rewriter().rewrite(kql);
@@ -90,7 +117,7 @@ public abstract class FixturesTest {
         if (name.startsWith("invalid")) {
             assertFalse(r.ok(), name + " must be refused");
             assertNull(r.kql());
-            golden(String.join("\n", r.violations()), kindDir("refusal", name, ".txt"));
+            golden(String.join("\n", r.violations()), kindDir(schema, "refusal", name, ".txt"));
             return;
         }
         assertTrue(r.ok(), () -> name + " was refused: " + r.violations());
@@ -104,7 +131,7 @@ public abstract class FixturesTest {
 
         sameRowsAsLayers(name, kql, r.kql());
 
-        Path rewritten = kindDir("rewrite", name, ".kql");
+        Path rewritten = kindDir(schema, "rewrite", name, ".kql");
         golden(r.kql(), rewritten);
         golden(
                 Stream.concat(
@@ -121,7 +148,7 @@ public abstract class FixturesTest {
                                                                         ", ",
                                                                         e.getValue().measures())))
                         .collect(Collectors.joining("\n")),
-                kindDir("provenance", name, ".txt"));
+                kindDir(schema, "provenance", name, ".txt"));
 
         // The compact form: blocks a measure passes through expanded into one query. The rows are
         // the same; where the SQL differs, it has a golden of its own.
@@ -131,7 +158,7 @@ public abstract class FixturesTest {
             assertEquals(rows(r.kql(), name), rows(flat.kql(), name), name + ": flat differs");
             golden(
                     new CSVAssert<>(engine(), flat.kql(), name).renderSql(),
-                    Fixtures.expected("duckdb", SCHEMA).resolve("flatsql").resolve(name + ".sql"));
+                    Fixtures.expected("duckdb", schema).resolve("flatsql").resolve(name + ".sql"));
         }
 
         // The rewritten query is a query like any other: result, types and SQL are core's goldens.
@@ -139,10 +166,10 @@ public abstract class FixturesTest {
                 rewritten,
                 ".kql",
                 engine(),
-                Fixtures.expected("kql", SCHEMA).resolve("rewrite"),
-                Fixtures.expectedCsv(SCHEMA),
-                Fixtures.expectedSql("duckdb", SCHEMA),
-                Fixtures.expectedViolations("duckdb", SCHEMA),
+                Fixtures.expected("kql", schema).resolve("rewrite"),
+                Fixtures.expectedCsv(schema),
+                Fixtures.expectedSql("duckdb", schema),
+                Fixtures.expectedViolations("duckdb", schema),
                 "duckdb",
                 true);
     }
@@ -191,8 +218,8 @@ public abstract class FixturesTest {
                 + Stream.of(lines).skip(1).sorted().collect(Collectors.joining("\n"));
     }
 
-    private static Path kindDir(String kind, String name, String suffix) {
-        return Fixtures.expected("kql", SCHEMA).resolve(kind).resolve(name + suffix);
+    private static Path kindDir(String schema, String kind, String name, String suffix) {
+        return Fixtures.expected("kql", schema).resolve(kind).resolve(name + suffix);
     }
 
     private static void golden(String actual, Path file) throws IOException {

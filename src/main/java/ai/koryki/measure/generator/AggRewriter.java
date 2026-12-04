@@ -17,8 +17,11 @@ import ai.koryki.iql.functions.StandardFunctions;
 import ai.koryki.kql.KQLParser;
 import ai.koryki.kql.KQLReader;
 import ai.koryki.measure.Measures;
+import ai.koryki.measure.catalog.FilterDirection;
 import ai.koryki.measure.catalog.Measure;
 import ai.koryki.measure.catalog.MeasureCatalog;
+import ai.koryki.measure.catalog.MeasureDomain;
+import ai.koryki.measure.catalog.RelationDirection;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -79,6 +82,10 @@ public final class AggRewriter {
     private final FunctionCatalog functions;
     private final boolean shortcuts;
     private final boolean keepBlocks;
+    // rooted(): each measure's layer is rooted at its own table, see domainOf
+    private final boolean rooted;
+    // the direction a filter travels along a link or relation, by lower-case name; rooted() only
+    private final Map<String, FilterDirection> directions;
 
     /** With koryki's standard function catalog: what is an aggregate is decided there. */
     public AggRewriter(Schema schema, Model model, MeasureCatalog measures) {
@@ -91,7 +98,26 @@ public final class AggRewriter {
      */
     public AggRewriter(
             Schema schema, Model model, MeasureCatalog measures, FunctionCatalog functions) {
-        this(schema, model, measures, functions, true, true);
+        this(
+                schema,
+                model,
+                measures,
+                functions,
+                true,
+                true,
+                measures != null && measures.getDomain() == MeasureDomain.ROOTED,
+                catalogDirections(measures));
+    }
+
+    /** The directions of the catalog, by lower-case name of the relation. */
+    private static Map<String, FilterDirection> catalogDirections(MeasureCatalog measures) {
+        Map<String, FilterDirection> out = new java.util.HashMap<>();
+        if (measures != null) {
+            for (RelationDirection d : measures.getRelations()) {
+                out.put(d.getName().toLowerCase(java.util.Locale.ROOT), d.getFilterDirection());
+            }
+        }
+        return Map.copyOf(out);
     }
 
     private AggRewriter(
@@ -100,9 +126,13 @@ public final class AggRewriter {
             MeasureCatalog measures,
             FunctionCatalog functions,
             boolean shortcuts,
-            boolean keepBlocks) {
+            boolean keepBlocks,
+            boolean rooted,
+            Map<String, FilterDirection> directions) {
         this.shortcuts = shortcuts;
         this.keepBlocks = keepBlocks;
+        this.rooted = rooted;
+        this.directions = directions;
         this.functions = functions;
         this.schema = schema;
         this.model = model;
@@ -116,7 +146,106 @@ public final class AggRewriter {
      * general form to compare the shortcut against, and the way out should it ever be wrong.
      */
     public AggRewriter layered() {
-        return new AggRewriter(schema, model, measures, functions, false, keepBlocks);
+        return new AggRewriter(
+                schema, model, measures, functions, false, keepBlocks, rooted, directions);
+    }
+
+    /**
+     * The same rewriter with a domain of its own for every measure, as Apache Ossie's layer 3 has
+     * it. By default every measure layer holds the whole source graph of the query, so all measures
+     * are evaluated over the same rows. Here the layer of a measure starts at the table of the
+     * measure, and only the links to the tables its group keys and filters read are added:
+     *
+     * <ul>
+     *   <li>a filter on another table reaches the measure only along links that let it flow (see
+     *       {@link FilterDirection}); then the links to it are inner links and the filter restricts
+     *       the rows of the measure. Where it cannot flow the filter is not applied to this
+     *       measure;
+     *   <li>a group key on another table is joined with optional links, so a row with no partner
+     *       stays in a NULL group; where the key cannot be reached the table is crossed in, so that
+     *       every row is counted in every group.
+     * </ul>
+     *
+     * The links of the query say which tables and relationships are meant. How a row without a
+     * partner is treated is not taken from them (a {@code +} or its absence): the directions say
+     * it. A query with a {@code FULL} or {@code CROSS} link, a link with columns written out, or a
+     * correlated sub-query is refused. The plain form is not used: every query gets layers.
+     *
+     * @param byName the direction of a filter along a relation, by the name of the relation or of
+     *     the link that follows it; one that is not in it is {@link FilterDirection#BOTH}. It
+     *     replaces what the catalog says.
+     */
+    public AggRewriter rooted(Map<String, FilterDirection> byName) {
+        return new AggRewriter(
+                schema,
+                model,
+                measures,
+                functions,
+                false,
+                keepBlocks,
+                true,
+                resolve(schema, model, byName));
+    }
+
+    /**
+     * The same rewriter with the domain every query has by default: the source graph of the query,
+     * as written, for every measure. Whatever the catalog says about the domain and the directions
+     * is not used.
+     */
+    public AggRewriter shared() {
+        return new AggRewriter(
+                schema, model, measures, functions, shortcuts, keepBlocks, false, Map.of());
+    }
+
+    /**
+     * Each name is the name of a relation of the schema, or of a link of the model that follows one
+     * relation, and becomes the lower-case name of that relation: so it does not matter how a query
+     * writes the link, or whether it names it at all.
+     *
+     * @throws IllegalArgumentException for a name that is neither, a link that follows several
+     *     relations, or two names for one relation that disagree
+     */
+    private static Map<String, FilterDirection> resolve(
+            Schema schema, Model model, Map<String, FilterDirection> byName) {
+        Map<String, FilterDirection> out = new java.util.HashMap<>();
+        for (var entry : byName.entrySet()) {
+            String name = entry.getKey();
+            List<String> relations = new ArrayList<>();
+            if (schema.getRelations() != null) {
+                for (var r : schema.getRelations()) {
+                    if (name.equalsIgnoreCase(r.getName())) {
+                        relations.add(r.getName());
+                    }
+                }
+            }
+            if (relations.isEmpty() && model.getLinks() != null) {
+                for (var l : model.getLinks()) {
+                    if (name.equalsIgnoreCase(l.getName()) && l.getRelations() != null) {
+                        relations.addAll(l.getRelations());
+                    }
+                }
+                if (relations.size() > 1) {
+                    throw new IllegalArgumentException(
+                            "'"
+                                    + name
+                                    + "' is a link that follows several relations; name one of them: "
+                                    + relations);
+                }
+            }
+            if (relations.isEmpty()) {
+                throw new IllegalArgumentException(
+                        "'"
+                                + name
+                                + "' is neither a relation of the schema nor a link of the model");
+            }
+            String key = relations.get(0).toLowerCase(java.util.Locale.ROOT);
+            FilterDirection before = out.put(key, entry.getValue());
+            if (before != null && before != entry.getValue()) {
+                throw new IllegalArgumentException(
+                        "two names for relation '" + relations.get(0) + "' disagree: " + name);
+            }
+        }
+        return Map.copyOf(out);
     }
 
     /**
@@ -127,7 +256,8 @@ public final class AggRewriter {
      * same rows.
      */
     public AggRewriter flat() {
-        return new AggRewriter(schema, model, measures, functions, shortcuts, false);
+        return new AggRewriter(
+                schema, model, measures, functions, shortcuts, false, rooted, directions);
     }
 
     /**
@@ -484,6 +614,8 @@ public final class AggRewriter {
         private boolean constantKey;
         private final List<KQLParser.FieldContext> keyFields = new ArrayList<>();
         private final List<KQLParser.ExpressionContext> keyExprs = new ArrayList<>();
+        // the row conjuncts of the FILTER, in the order of the texts passed to build()
+        private final List<KQLParser.Logical_expressionContext> rowParts = new ArrayList<>();
 
         // the names of its blocks, so that several selects of one query do not clash
         private final String prefix;
@@ -549,6 +681,7 @@ public final class AggRewriter {
                     if (aggCalls(part).isEmpty()) {
                         String text = copy(part);
                         rows.add(part.unary_logical_expression() != null ? text : "(" + text + ")");
+                        rowParts.add(part);
                     } else {
                         having.add(part);
                     }
@@ -610,10 +743,15 @@ public final class AggRewriter {
             focus = select;
             prepare();
             boolean correlated = correlated();
+            if (rooted && correlated) {
+                throw new Refusal(
+                        "rooted(): a sub-query that reads an alias of the query around it"
+                                + " (correlated) is not supported");
+            }
             // The layers are blocks in front of the query that holds the select; they cannot read
             // an alias of the query around it. A correlated select therefore stays where it is,
             // in the plain form, or is refused.
-            direct = (shortcuts || correlated) && !rollup && fanOutFree();
+            direct = !rooted && (shortcuts || correlated) && !rollup && fanOutFree();
             if (!direct) {
                 for (Layer l : layers.values()) {
                     if (l.keyless) {
@@ -1416,14 +1554,21 @@ public final class AggRewriter {
                 return buildDirect(items, keyOf, rows, having);
             }
             StringBuilder sb = new StringBuilder("WITH\n");
-            String graph = graph();
+            String graph = rooted ? null : graph();
             String filter = rows.isEmpty() ? "" : "\n FILTER " + String.join(" AND ", rows);
 
             List<Layer> ls = new ArrayList<>(layers.values());
             List<String> blocks = new ArrayList<>();
             for (Layer l : ls) {
+                String layerGraph = graph;
+                String layerFilter = filter;
+                if (rooted) {
+                    Domain domain = domainOf(l, rows);
+                    layerGraph = domain.graph();
+                    layerFilter = domain.filter();
+                }
                 StringBuilder d = new StringBuilder();
-                d.append(prefix).append("aggd").append(l.n).append(" AS (\n ").append(graph);
+                d.append(prefix).append("aggd").append(l.n).append(" AS (\n ").append(layerGraph);
                 for (Joined j : l.joined.values()) {
                     d.append(", ")
                             .append(j.from())
@@ -1434,7 +1579,7 @@ public final class AggRewriter {
                             .append(" ")
                             .append(j.alias());
                 }
-                d.append(filter);
+                d.append(layerFilter);
                 d.append("\n FETCH DISTINCT ");
                 List<String> cols = new ArrayList<>();
                 for (int i = 0; i < l.identity.size(); i++) {
@@ -1602,6 +1747,296 @@ public final class AggRewriter {
             this.blocks = List.of();
             this.finalQuery = sb.toString();
             return finalQuery;
+        }
+
+        // ----- rooted(): a domain of its own for every measure -----
+
+        /** The source graph and the row filter of one layer. */
+        private record Domain(String graph, String filter) {}
+
+        /** A link of the query: {@code to} is joined to {@code from}. */
+        private record Edge(String from, String to, KQLParser.LinkContext link) {}
+
+        private List<Edge> edges;
+
+        private List<Edge> edges() {
+            if (edges != null) {
+                return edges;
+            }
+            List<Edge> list = new ArrayList<>();
+            String previous =
+                    select.source().alias == null ? null : select.source().alias.getText();
+            if (select.source().name == null) {
+                throw new Refusal("rooted(): a source that is not an entity is not supported");
+            }
+            for (var link : select.link()) {
+                focus = link;
+                if (link.kind != null && link.kind.getType() != KQLParser.PLUS) {
+                    throw new Refusal(
+                            "rooted(): a "
+                                    + link.kind.getText()
+                                    + " link is not supported: how rows without a partner are"
+                                    + " treated is said by the directions, not by the link");
+                }
+                if (link.join() != null && link.join().crit == null) {
+                    throw new Refusal(
+                            "rooted(): a link with its columns written out has no relationship"
+                                    + " to take a direction from; name it with VIA");
+                }
+                if (link.source().name == null) {
+                    throw new Refusal("rooted(): a source that is not an entity is not supported");
+                }
+                String to = link.source().alias.getText();
+                list.add(new Edge(link.from != null ? link.from.getText() : previous, to, link));
+                previous = to;
+            }
+            focus = select;
+            edges = list;
+            return list;
+        }
+
+        /**
+         * The relations an edge may follow: those between its two tables, narrowed to the ones the
+         * link names where the query says {@code VIA}.
+         */
+        private List<ai.koryki.catalog.schema.Relation> relationsOf(Edge e) {
+            TableIdentifier a = tableOfAlias(e.from());
+            TableIdentifier b = tableOfAlias(e.to());
+            List<ai.koryki.catalog.schema.Relation> between = new ArrayList<>();
+            for (var r : schema.getRelations()) {
+                boolean ab =
+                        sameTable(a, Tables.startIdentifier(r))
+                                && sameTable(b, Tables.endIdentifier(r));
+                boolean ba =
+                        sameTable(b, Tables.startIdentifier(r))
+                                && sameTable(a, Tables.endIdentifier(r));
+                if (ab || ba) {
+                    between.add(r);
+                }
+            }
+            String named = e.link().join() == null ? null : e.link().join().crit.getText();
+            if (named != null) {
+                List<String> names = new ArrayList<>();
+                for (var l : model.getLinks()) {
+                    if (named.equalsIgnoreCase(l.getName()) && l.getRelations() != null) {
+                        names.addAll(l.getRelations());
+                    }
+                }
+                List<ai.koryki.catalog.schema.Relation> chosen =
+                        between.stream()
+                                .filter(
+                                        r ->
+                                                names.stream()
+                                                        .anyMatch(
+                                                                n ->
+                                                                        n.equalsIgnoreCase(
+                                                                                r.getName())))
+                                .toList();
+                if (!chosen.isEmpty()) {
+                    between = new ArrayList<>(chosen);
+                }
+            }
+            if (between.isEmpty()) {
+                focus = e.link();
+                throw new Refusal(
+                        "rooted(): no relationship between '"
+                                + entityOfAlias.get(e.from())
+                                + "' and '"
+                                + entityOfAlias.get(e.to())
+                                + "'");
+            }
+            return between;
+        }
+
+        /**
+         * Whether a filter on {@code far} reaches the rows of {@code near} over the edge. Where the
+         * link could follow several relations the answer must be the same for all of them: which
+         * one the link means is not decided here.
+         */
+        private boolean flows(Edge e, String near, String far) {
+            Boolean answer = null;
+            for (var r : relationsOf(e)) {
+                boolean flows = flows(e, r, near, far);
+                if (answer != null && answer != flows) {
+                    focus = e.link();
+                    throw new Refusal(
+                            "rooted(): more than one relationship between '"
+                                    + entityOfAlias.get(e.from())
+                                    + "' and '"
+                                    + entityOfAlias.get(e.to())
+                                    + "' with different directions; name the link with VIA");
+                }
+                answer = flows;
+            }
+            return answer;
+        }
+
+        private boolean flows(
+                Edge e, ai.koryki.catalog.schema.Relation r, String near, String far) {
+            FilterDirection d =
+                    r.getName() == null
+                            ? null
+                            : directions.get(r.getName().toLowerCase(java.util.Locale.ROOT));
+            if (d == null || d == FilterDirection.BOTH) {
+                return true;
+            }
+            if (d == FilterDirection.NONE) {
+                return false;
+            }
+            boolean farIsStart = sameTable(tableOfAlias(far), Tables.startIdentifier(r));
+            boolean nearIsStart = sameTable(tableOfAlias(near), Tables.startIdentifier(r));
+            if (farIsStart && nearIsStart) {
+                focus = e.link();
+                throw new Refusal(
+                        "rooted(): the direction "
+                                + d
+                                + " of a relationship from a table to itself ('"
+                                + r.getName()
+                                + "') has no meaning here: use BOTH or NONE");
+            }
+            return d == FilterDirection.FROM_TO ? farIsStart : !farIsStart;
+        }
+
+        private static java.util.Set<String> aliasesOf(ParseTree t) {
+            List<KQLParser.FieldContext> fields = new ArrayList<>();
+            collect(t, KQLParser.FieldContext.class, fields);
+            java.util.Set<String> out = new java.util.LinkedHashSet<>();
+            fields.forEach(f -> out.add(f.alias.getText()));
+            return out;
+        }
+
+        /**
+         * The layer of one measure, rooted at its own table. The graph is the measure's source,
+         * then the links on the way to every other table its keys and filters read, away from the
+         * measure; a table the keys read that no filter can come from is joined optionally, one a
+         * filter restricts through is joined with an inner link, and one the keys read that cannot
+         * be reached is crossed in. A filter that cannot reach the measure is left out.
+         */
+        private Domain domainOf(Layer l, List<String> rows) {
+            String home = l.alias;
+            focus = select;
+            // the tree of the query, walked from the measure's alias
+            Map<String, List<Edge>> next = new LinkedHashMap<>();
+            for (Edge e : edges()) {
+                next.computeIfAbsent(e.from(), k -> new ArrayList<>()).add(e);
+                next.computeIfAbsent(e.to(), k -> new ArrayList<>()).add(e);
+            }
+            Map<String, Edge> via = new LinkedHashMap<>();
+            Map<String, String> parent = new LinkedHashMap<>();
+            List<String> order = new ArrayList<>(List.of(home));
+            for (int i = 0; i < order.size(); i++) {
+                String at = order.get(i);
+                for (Edge e : next.getOrDefault(at, List.of())) {
+                    String other = e.from().equals(at) ? e.to() : e.from();
+                    if (!other.equals(home) && !parent.containsKey(other)) {
+                        parent.put(other, at);
+                        via.put(other, e);
+                        order.add(other);
+                    }
+                }
+            }
+            // the aliases on the way from the measure to an alias, the alias last
+            java.util.function.Function<String, List<String>> path =
+                    x -> {
+                        List<String> p = new ArrayList<>();
+                        for (String at = x; !at.equals(home); at = parent.get(at)) {
+                            p.add(0, at);
+                        }
+                        return p;
+                    };
+            java.util.function.Predicate<String> reaches =
+                    x -> {
+                        if (!parent.containsKey(x)) {
+                            throw new Refusal(
+                                    "rooted(): '"
+                                            + x
+                                            + "' is not linked to '"
+                                            + home
+                                            + "' in this query");
+                        }
+                        for (String a : path.apply(x)) {
+                            if (!flows(via.get(a), parent.get(a), a)) {
+                                return false;
+                            }
+                        }
+                        return true;
+                    };
+
+            // the filters that reach this measure, and the aliases they restrict through
+            List<String> applied = new ArrayList<>();
+            java.util.Set<String> inner = new java.util.LinkedHashSet<>();
+            for (int i = 0; i < rowParts.size(); i++) {
+                if (aliasesOf(rowParts.get(i)).size() > 1) {
+                    focus = rowParts.get(i);
+                    throw new Refusal(
+                            "rooted(): a filter that reads more than one table ("
+                                    + String.join(", ", aliasesOf(rowParts.get(i)))
+                                    + ") cannot be placed in the domain of a measure: write it as"
+                                    + " one filter for each table");
+                }
+                boolean reachesHome = true;
+                for (String x : aliasesOf(rowParts.get(i))) {
+                    if (!x.equals(home) && !reaches.test(x)) {
+                        reachesHome = false;
+                    }
+                }
+                if (reachesHome) {
+                    applied.add(rows.get(i));
+                    for (String x : aliasesOf(rowParts.get(i))) {
+                        if (!x.equals(home)) {
+                            inner.addAll(path.apply(x));
+                        }
+                    }
+                }
+            }
+            // the aliases the keys read: joined from the measure, or crossed in
+            java.util.Set<String> optional = new java.util.LinkedHashSet<>();
+            java.util.Set<String> crossed = new java.util.LinkedHashSet<>();
+            for (var e : keyExprs) {
+                for (String x : aliasesOf(e)) {
+                    if (x.equals(home)) {
+                        continue;
+                    }
+                    if (reaches.test(x)) {
+                        optional.addAll(path.apply(x));
+                    } else {
+                        crossed.add(x);
+                    }
+                }
+            }
+
+            StringBuilder g =
+                    new StringBuilder("FIND ")
+                            .append(entityOfAlias.get(home))
+                            .append(" ")
+                            .append(home);
+            for (String a : order) {
+                if (a.equals(home) || !(inner.contains(a) || optional.contains(a))) {
+                    continue;
+                }
+                Edge e = via.get(a);
+                g.append(", ")
+                        .append(parent.get(a))
+                        .append(
+                                e.link().join() == null
+                                        ? ""
+                                        : " VIA " + e.link().join().crit.getText())
+                        .append(inner.contains(a) ? " " : " + ")
+                        .append(entityOfAlias.get(a))
+                        .append(" ")
+                        .append(a);
+            }
+            for (String x : crossed) {
+                g.append(", ")
+                        .append(home)
+                        .append(" CROSS ")
+                        .append(entityOfAlias.get(x))
+                        .append(" ")
+                        .append(x);
+            }
+            return new Domain(
+                    anchor(select, g.toString()),
+                    applied.isEmpty() ? "" : "\n FILTER " + String.join(" AND ", applied));
         }
 
         private String graph() {

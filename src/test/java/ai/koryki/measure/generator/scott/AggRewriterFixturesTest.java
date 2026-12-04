@@ -31,6 +31,12 @@ class AggRewriterFixturesTest extends FixturesTest {
 
     private static final String CATALOG = "/ai/koryki/duckdb/databases/scott";
 
+    /** {@code ossie}: the queries that belong to discussions on the Apache Ossie mailing list. */
+    @Override
+    protected List<String> schemas() {
+        return List.of("measures", "ossie");
+    }
+
     private Schema schema;
     private Model model;
     private ai.koryki.measure.catalog.MeasureCatalog measures;

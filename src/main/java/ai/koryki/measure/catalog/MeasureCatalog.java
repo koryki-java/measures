@@ -32,6 +32,15 @@ import java.util.List;
  *     { "table": "orders", "qualifier": ["archive"], "measures": [ ... ] } ] }
  * </pre>
  *
+ * <p>Beside the tables a catalog may say how measures are evaluated: {@code "domain": "rooted"}
+ * and, for the relations of the schema, the direction a filter travels along them:
+ *
+ * <pre>
+ * { "domain": "rooted",
+ *   "relations": [ { "name": "fk_pet_emp", "filterDirection": "from_to" } ],
+ *   "tables": [ ... ] }
+ * </pre>
+ *
  * <p>The older form, an object from table name to measures, is still read (see {@code
  * MeasureCatalogLoader}) and never written.
  *
@@ -40,7 +49,31 @@ import java.util.List;
  */
 public class MeasureCatalog {
 
+    private MeasureDomain domain;
+    private List<RelationDirection> relations = new ArrayList<>();
     private List<TableMeasures> tables = new ArrayList<>();
+
+    /** The domain of the measures; null says nothing, and is {@link MeasureDomain#SHARED}. */
+    public MeasureDomain getDomain() {
+        return domain;
+    }
+
+    public void setDomain(MeasureDomain domain) {
+        this.domain = domain;
+    }
+
+    /**
+     * The direction a filter travels along the relations of the schema, by name; a relation that is
+     * not in it is {@link FilterDirection#BOTH}. Read only in the {@link MeasureDomain#ROOTED}
+     * domain.
+     */
+    public List<RelationDirection> getRelations() {
+        return relations;
+    }
+
+    public void setRelations(List<RelationDirection> relations) {
+        this.relations = relations == null ? new ArrayList<>() : new ArrayList<>(relations);
+    }
 
     public List<TableMeasures> getTables() {
         return tables;
