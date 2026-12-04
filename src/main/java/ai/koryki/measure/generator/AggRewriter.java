@@ -565,7 +565,6 @@ public final class AggRewriter {
         final int n;
         String expression; // over the layer: bare names replaced by x.cN
         String direct; // over the table's own alias: bare names replaced by alias.attribute
-        String nullOf;
         // the joined tables of the measure, by the alias its expression gives them
         final Map<String, Joined> joins = new LinkedHashMap<>();
         KQLParser.FunctionContext call; // the first agg(...) that reads it, for the source map
@@ -1073,7 +1072,6 @@ public final class AggRewriter {
                     KQLParser.ExpressionContext e = parsed(u.measure);
                     u.expression = expression(layer, u, e, false);
                     u.direct = expression(layer, u, e, true);
-                    u.nullOf = nullOf(layer, u, e);
                 }
             }
         }
@@ -1251,6 +1249,10 @@ public final class AggRewriter {
                 List<KQLParser.FunctionContext> fns = new ArrayList<>();
                 collect(e, KQLParser.FunctionContext.class, fns);
                 for (var f : fns) {
+                    // core's count with no argument is COUNT(*), all rows (AggregateFunctions, the
+                    // optional argument of count; no other aggregate has one). The NULL-padded row
+                    // of an optional link is one of them, so count the identity, which it does not
+                    // have: core's own count(alias) does the same, with the first key column.
                     if ("count".equals(f.func.getText()) && f.argument().isEmpty()) {
                         pieces.add(
                                 new Piece(
@@ -1414,27 +1416,22 @@ public final class AggRewriter {
             return found;
         }
 
-        private String nullOf(Layer layer, Use u, KQLParser.ExpressionContext e) {
-            focus = u.call;
-            Concept c = u.measure.getConcept();
-            if (c == null && u.measure.getConceptRef() != null) {
-                c = concepts.concept(u.measure.getConceptRef());
-            }
-            String family = c == null ? null : c.getTypeFamily();
-            if (family == null
-                    && e.function() != null
-                    && "count".equals(e.function().func.getText())) {
-                family = "INTEGER";
-            }
-            if (family == null) {
-                throw new Refusal(
-                        "measure '"
-                                + layer.table.getName()
-                                + "."
-                                + u.measure.getName()
-                                + "' has no concept: its result type is needed to pad the union");
-            }
-            return typedNull(family, "measure '" + u.measure.getName() + "'");
+        /**
+         * The measure over no rows: its own expression, evaluated by the database on an empty copy
+         * of its layer. That is 0 for a count and NULL for a sum, and whatever else the expression
+         * makes of it (a {@code coalesce} around a sum, a ratio of both), with no knowledge of
+         * which aggregate functions there are and no type to write down.
+         */
+        private String emptyOf(Use u) {
+            return anchor(
+                    u.call,
+                    "(FIND "
+                            + prefix
+                            + "aggd"
+                            + u.layer.n
+                            + " x FILTER FALSE FETCH "
+                            + u.expression
+                            + ")");
         }
 
         /** A NULL of the type of a column family, for padding a union. */
@@ -1640,7 +1637,7 @@ public final class AggRewriter {
                         }
                         for (Use u : uses.values()) {
                             cols.add(
-                                    (u.layer == l ? "a." + u.column() : u.nullOf)
+                                    (u.layer == l ? "a." + u.column() : emptyOf(u))
                                             + " "
                                             + u.column());
                         }

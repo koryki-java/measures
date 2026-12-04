@@ -367,4 +367,41 @@ class RootedDomainTest {
                 "{\"relations\": [ {\"name\": \"fk_emp_mgr\", \"filterDirection\": \"none\"} ]}",
                 schema);
     }
+
+    @Test
+    void aGroupALayerHasNoRowsForGetsWhatTheMeasureIsOverNoRows() {
+        // jobs without a pet are groups of the emp layer only. What the pet layer gives them is not
+        // written down per aggregate function: it is its own expression over no rows.
+        MeasureCatalog more = MeasureCopy.deepCopy(measures);
+        for (var m :
+                Map.of(
+                                "species_count", "count(species)",
+                                "age_or_zero", "coalesce(sum(age), 0)",
+                                "age_sum", "sum(age)")
+                        .entrySet()) {
+            ai.koryki.measure.Measures.add(
+                    more, "pet", new ai.koryki.measure.catalog.Measure(m.getKey(), m.getValue()));
+        }
+        AggRewriter rewriter =
+                new AggRewriter(schema, model, more)
+                        .rooted(Map.of("same_owner", FilterDirection.BOTH));
+        List<String> rows =
+                rows(
+                        rewriter,
+                        LINK
+                                + " FETCH e.job job, agg(e.emp_count) emps, agg(p.pet_count) pets,"
+                                + " agg(p.species_count) species, agg(p.age_or_zero) age0,"
+                                + " agg(p.age_sum) age");
+        List<String> withoutPets =
+                rows.stream().filter(r -> r.split("\\|")[2].equals("0")).toList();
+        assertFalse(withoutPets.isEmpty(), "some job has no pet: " + rows);
+        for (String r : withoutPets) {
+            String[] c = r.split("\\|", -1);
+            // count 0, count(col) 0, coalesce(sum) 0, sum NULL
+            assertEquals(List.of("0", "0", "0", "null"), List.of(c[2], c[3], c[4], c[5]), r);
+        }
+        for (String r : rows) {
+            assertFalse(r.split("\\|", -1)[2].equals("null"), "a count is never NULL: " + r);
+        }
+    }
 }
