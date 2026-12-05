@@ -10,7 +10,7 @@ nmcpSettings {
     }
 }
 
-rootProject.name = 'measures'
+rootProject.name = 'ai.koryki.measures'
 
 dependencyResolutionManagement {
     // Do not allow the project to define other repositories
@@ -26,3 +26,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
+
+include 'measures'

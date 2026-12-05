@@ -6,7 +6,7 @@ defined once, meaning the same in every query.
 A measure is **not a column**. It has no value per row and the database does not know it. It is an
 unevaluated aggregate; a query that reads it asks for its value in the context of that query, and the
 rows it aggregates are the rows of its table, each counted once, however the query joins or filters.
-How a measure is evaluated is not part of this project's model class; see the [plan](docs/PLAN.md).
+How a measure is evaluated is not part of this project's model class; see [REWRITE.md](docs/REWRITE.md).
 
 ## Two parts
 
