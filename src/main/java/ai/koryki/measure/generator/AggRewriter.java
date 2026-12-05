@@ -1417,10 +1417,13 @@ public final class AggRewriter {
         }
 
         /**
-         * The measure over no rows: its own expression, evaluated by the database on an empty copy
-         * of its layer. That is 0 for a count and NULL for a sum, and whatever else the expression
-         * makes of it (a {@code coalesce} around a sum, a ratio of both), with no knowledge of
-         * which aggregate functions there are and no type to write down.
+         * What a layer contributes to a group it has no rows for, in the domains of {@link
+         * #rooted}: the measure over no rows, its own expression evaluated by the database on an
+         * empty copy of its layer. That is 0 for a count and NULL for a sum, and whatever else the
+         * expression makes of it ({@code coalesce} around a sum, a ratio of both), with no
+         * knowledge of which aggregate functions there are and no type to write down. The domains
+         * of the layers differ there, so this can be the result. In the shared domain every layer
+         * has every group, the merge overwrites the padding, and {@link #nullOf} gives it.
          */
         private String emptyOf(Use u) {
             return anchor(
@@ -1434,12 +1437,45 @@ public final class AggRewriter {
                             + ")");
         }
 
+        /**
+         * A NULL of the type of the measure, to pad a union of the shared domain: the family of its
+         * concept, else the type core derives for its expression (see {@link #typeOf}). Never a
+         * guess from the name of a function.
+         */
+        private String nullOf(Layer layer, Use u) {
+            focus = u.call;
+            Concept c = u.measure.getConcept();
+            if (c == null && u.measure.getConceptRef() != null) {
+                c = concepts.concept(u.measure.getConceptRef());
+            }
+            String family = c == null ? null : c.getTypeFamily();
+            if (family == null) {
+                try {
+                    family =
+                            typeOf(layer.entity.getName(), u.measure.getName())
+                                    .getTypeFamily()
+                                    .name();
+                } catch (IllegalArgumentException cannot) {
+                    throw new Refusal(
+                            "the type of measure '"
+                                    + layer.table.getName()
+                                    + "."
+                                    + u.measure.getName()
+                                    + "' could not be derived, and it has no concept: its type is"
+                                    + " needed to pad the union ("
+                                    + cannot.getMessage()
+                                    + ")");
+                }
+            }
+            return typedNull(family, "measure '" + u.measure.getName() + "'");
+        }
+
         /** A NULL of the type of a column family, for padding a union. */
         private String typedNull(String family, String what) {
             return switch (family) {
-                case "INTEGER" -> "to_integer(NULL)";
+                case "INTEGER", "SMALLINT", "BIGINT" -> "to_integer(NULL)";
                 case "DECIMAL" -> "to_decimal(NULL, 18, 4)";
-                case "FLOAT" -> "to_float(NULL)";
+                case "FLOAT", "DOUBLE" -> "to_float(NULL)";
                 case "TEXT" -> "to_text(to_integer(NULL))";
                 case "DATE" -> "to_date(NULL)";
                 case "TIMESTAMP" -> "to_timestamp(NULL)";
@@ -1637,7 +1673,9 @@ public final class AggRewriter {
                         }
                         for (Use u : uses.values()) {
                             cols.add(
-                                    (u.layer == l ? "a." + u.column() : emptyOf(u))
+                                    (u.layer == l
+                                                    ? "a." + u.column()
+                                                    : rooted ? emptyOf(u) : nullOf(u.layer, u))
                                             + " "
                                             + u.column());
                         }

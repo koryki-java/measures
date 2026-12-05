@@ -404,4 +404,31 @@ class RootedDomainTest {
             assertFalse(r.split("\\|", -1)[2].equals("null"), "a count is never NULL: " + r);
         }
     }
+
+    @Test
+    void theSharedDomainTypesTheNullOfAMeasureWithoutConceptFromItsExpression() {
+        // no concept to read the type from, and no function name to guess it from: core derives it
+        MeasureCatalog more = MeasureCopy.deepCopy(measures);
+        ai.koryki.measure.Measures.add(
+                more,
+                "pet",
+                new ai.koryki.measure.catalog.Measure("species_count", "count(species)"));
+        ai.koryki.measure.Measures.add(
+                more, "pet", new ai.koryki.measure.catalog.Measure("age_sum", "sum(age)"));
+        Rewritten r =
+                new AggRewriter(schema, model, more)
+                        .rewrite(
+                                LINK
+                                        + " FETCH e.job job, agg(e.emp_count) emps,"
+                                        + " agg(p.species_count) species, agg(p.age_sum) age");
+        assertTrue(r.ok(), () -> String.valueOf(r.violations()));
+        assertTrue(r.kql().contains("to_integer(NULL)"), r.kql());
+        assertFalse(r.kql().contains("FILTER FALSE"), r.kql());
+        assertFalse(
+                rows(
+                                new AggRewriter(schema, model, more),
+                                LINK
+                                        + " FETCH e.job job, agg(e.emp_count) emps, agg(p.species_count) species")
+                        .isEmpty());
+    }
 }

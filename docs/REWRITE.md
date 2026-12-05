@@ -124,13 +124,15 @@ The spike test was a copy of each module's Northwind engine test; it is not kept
 
 ## Open points
 
-1. **Types.** The padding of a measure is the measure's own expression over an empty copy of its layer (a scalar
-   sub-query), so the database gives it the type and no `concept` is needed; the typed NULL spellings
-   (`to_integer`, `to_decimal(NULL, 18, 4)`, ...) remain for group keys only. A declared concept that disagrees with the
-   inferred type is refused as before. **Not run on dialects other than DuckDB since the change:** a scalar sub-query
-   in a `UNIONALL` branch, and the type it unions with.
-2. **Dialects.** All seven ran the Northwind corpus on 2026-11-28 (below), with the typed NULL padding that has been
-   replaced since (see 1), the derived and the joined measure included. The SCOTT and TPC-DS corpora are DuckDB only: their data is not on the other servers.
+1. **Types.** The shared domain pads a union with a typed NULL of the measure's type: its concept
+   (`typeFamily`), else the type core derives for its expression (`typeOf`, a probe query through the rewriter; never a
+   guess from a function name). A declared concept that disagrees is refused (`checkDeclaredType`). Typed NULL
+   spellings exist for the integer, decimal, float, text, date, timestamp and boolean families (`to_integer`,
+   `to_decimal(NULL, 18, 4)`, `to_text(to_integer(NULL))`, `to_date`, `to_timestamp`, `to_boolean`). Only integer and
+   decimal were run on the dialects; whether `to_decimal(NULL, 18, 4)` changes the declared precision of a DECIMAL
+   result is not checked. `rooted()` pads with the measure over no rows instead (above), which needs no type;
+   that sub-query in a `UNIONALL` branch was run on DuckDB only.
+2. **Dialects.** All seven ran the Northwind corpus on 2026-11-28 (below), the derived and the joined measure included. The SCOTT and TPC-DS corpora are DuckDB only: their data is not on the other servers.
 3. **Identity must be reachable.** Done: a measure whose key column is not an attribute of the entity is refused
    with that reason; a table without a primary key is refused where the layers are needed (it is read in the plain form).
 4. **Not tried:** filters, HAVING, ordering and limit on dialects other than DuckDB; large data (each
@@ -366,9 +368,8 @@ The plain form is not used: every query gets layers. A direction along a path th
 A group that one layer has no rows for gets, from that layer, what the measure is over no rows: the
 rewriter asks the database, as `(FIND aggd2 x FILTER FALSE FETCH <the measure's expression>)`. That is 0 for
 a `count`, NULL for a `sum`, and whatever a `coalesce` or a ratio makes of them, with no list of aggregate
-functions and no type to write. The shared domain pads the same way: there every layer has every group and the
-merge overwrites the padding, so it only has to have the measure's type, which the database gives it; the
-measure needs no `concept` for that.
+functions and no type to write. The shared domain does not need it: there every layer has every group and the
+merge overwrites the padding, so it stays a typed NULL (see Open points, 1).
 
 ## The corpus on every dialect
 
