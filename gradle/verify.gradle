@@ -25,14 +25,19 @@ tasks.register('verify') {
     group = 'verification'
     description = 'Runs all tests anew and writes docs/verification/<version>.md from the results.'
 
-    dependsOn suites.collect { it.task }
+    dependsOn suites.collect { ":measures:${it.task}" }
     // cleanTest, cleanTpcdsTest, cleanScottTest: a suite's results are deleted, then written.
-    dependsOn suites.collect { 'clean' + it.task.capitalize() }
+    dependsOn suites.collect { ":measures:clean${it.task.capitalize()}" }
     finalizedBy 'verificationRecord'
 }
 
-suites.each { s ->
-    tasks.named(s.task).configure { mustRunAfter 'clean' + s.task.capitalize() }
+// The suites live in the measures subproject, whose tasks do not exist yet when this script runs.
+project(':measures').tasks.configureEach { t ->
+    suites.each { s ->
+        if (t.name == s.task) {
+            t.mustRunAfter ":measures:clean${s.task.capitalize()}"
+        }
+    }
 }
 
 gradle.taskGraph.whenReady { graph ->
@@ -58,7 +63,7 @@ tasks.register('verificationRecord') {
         def failedAny = false
         def notRun = []
         suites.each { s ->
-            def dir = layout.buildDirectory.dir("test-results/${s.task}").get().asFile
+            def dir = project(':measures').layout.buildDirectory.dir("test-results/${s.task}").get().asFile
             def files = dir.isDirectory() ? dir.listFiles({ f -> f.name.endsWith('.xml') } as FileFilter).toList() : []
             if (files.isEmpty()) {
                 notRun << s.task
@@ -82,7 +87,7 @@ tasks.register('verificationRecord') {
         }
 
         def pinned = { String name -> versionCatalogs.named('libs').findVersion(name).get().requiredVersion }
-        def duckdb = configurations.testRuntimeClasspath.resolvedConfiguration.resolvedArtifacts
+        def duckdb = project(':measures').configurations.testRuntimeClasspath.resolvedConfiguration.resolvedArtifacts
                 .find { it.moduleVersion.id.name == 'duckdb_jdbc' }?.moduleVersion?.id?.version ?: 'unknown'
 
         def root = { Map s ->

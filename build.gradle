@@ -1,216 +1,138 @@
+// apply false: only put on the classpath here, so every subproject applies the same resolved
+// version instead of each re-declaring it (and risking a different one).
 plugins {
-    // java-library: koryki-core is 'api' -- the measures are checked against its Schema, and the
-    // public signatures take and return its classes.
-    id 'java-library'
-    id 'maven-publish'
-    id 'signing'
-    alias(libs.plugins.spotless)
-    alias(libs.plugins.cyclonedx)
+    alias(libs.plugins.spotless) apply false
+    alias(libs.plugins.cyclonedx) apply false
 }
 
-description = 'koryki measures - named aggregates of the tables of a koryki catalog, kept beside the catalog and not in it'
+// The Java level, stated once: the toolchain compiles against it and the jar manifests report it as
+// Build-Jdk-Spec. At script level, so every closure below sees it.
+def javaVersion = 21
 
-java {
-    // A fixed toolchain, so the class-file version does not depend on who builds (IDE or command line).
-    toolchain {
-        languageVersion = JavaLanguageVersion.of(21)
+rootProject.allprojects {
+
+    version = rootProject.version
+
+    group = rootProject.group
+
+    tasks.withType(Javadoc).configureEach {
+        options.addStringOption('Xdoclint:-missing', '-quiet')
     }
-    withSourcesJar()
-    withJavadocJar()
-}
 
-base.archivesName = 'koryki-measures'
-
-dependencies {
-    api libs.koryki.core
-    // The measure catalog is a JSON file.
-    implementation libs.jackson.databind
-
-    testImplementation libs.koryki.northwind
-    testImplementation libs.koryki.duckdb
-    testImplementation libs.koryki.testkit
-    // measures.json, the measures of the Northwind catalog. mavenLocal comes first (settings.gradle), so
-    // a snapshot built in koryki-java/northwind is found; a release comes from Central.
-    testImplementation libs.koryki.northwind.catalog
-    // The TPC-DS catalog (with its measures.json) and database, for the tpcds corpus. Same resolution.
-    testImplementation libs.koryki.tpcds.catalog
-    testImplementation libs.koryki.tpcds.duckdb
-    // The SCOTT catalog and database, for the scott corpus (the data of Apache Ossie's query compliance cases).
-    testImplementation libs.koryki.scott.catalog
-    testImplementation libs.koryki.scott.duckdb
-    testImplementation platform(libs.junit.bom)
-    testImplementation libs.junit.jupiter
-    testRuntimeOnly libs.junit.platform.launcher
-}
-
-tasks.withType(Javadoc).configureEach {
-    options.addStringOption('Xdoclint:-missing', '-quiet')
-}
-
-// AOSP variant (4-space indent), as in koryki-java/core.
-spotless {
-    java {
-        target 'src/**/*.java'
-        googleJavaFormat(libs.versions.google.java.format.get()).aosp()
+    pluginManager.withPlugin('java-base') {
+        java {
+            // A fixed toolchain, so the class-file version does not depend on who builds (IDE or command line).
+            toolchain {
+                languageVersion = JavaLanguageVersion.of(javaVersion)
+            }
+        }
     }
 }
 
-// LICENSE and NOTICE travel with every jar, sources and javadoc included: whoever receives an
-// artifact also receives the terms it is passed on under.
-tasks.withType(Jar).configureEach {
-    from('LICENSE') { into 'META-INF' }
-    from('NOTICE') { into 'META-INF' }
-}
+// What every published module shares; each module states only its own artifact.
+subprojects {
+    pluginManager.withPlugin('maven-publish') {
+        apply plugin: 'signing'
 
-tasks.withType(Jar).configureEach {
-    manifest {
-        // Nothing here comes from the machine that builds: no Built-By, no host, no build timestamp,
-        // so two builds of one commit do not differ byte for byte.
-        def artifact = project.provider { publishing.publications.mavenJava.artifactId }
-        attributes(
-                'Implementation-Title': artifact,
-                'Implementation-Version': project.version.toString(),
-                'Implementation-Vendor': 'koryki',
-                'Specification-Title': artifact,
-                // major.minor only: a '-SNAPSHOT' would make Package.isCompatibleWith throw.
-                'Specification-Version': project.version.toString()
-                        .replaceFirst('[-+].*$', '').split('\\.').take(2).join('.'),
-                'Specification-Vendor': 'koryki',
-                'Build-Jdk-Spec': '21',
-                'Created-By': "Gradle ${gradle.gradleVersion}".toString())
+        java {
+            withSourcesJar()
+            withJavadocJar()
+        }
+
+        tasks.withType(Jar).configureEach {
+            manifest {
+                // Nothing here comes from the machine that builds: no Built-By, no host, no build
+                // timestamp, so two builds of one commit do not differ byte for byte.
+                def artifact = project.provider { publishing.publications.mavenJava.artifactId }
+                attributes(
+                        'Implementation-Title': artifact,
+                        'Implementation-Version': project.version.toString(),
+                        'Implementation-Vendor': 'koryki',
+                        'Specification-Title': artifact,
+                        // major.minor only: a '-SNAPSHOT' would make Package.isCompatibleWith throw.
+                        'Specification-Version': project.version.toString()
+                                .replaceFirst('[-+].*$', '').split('\\.').take(2).join('.'),
+                        'Specification-Vendor': 'koryki',
+                        'Build-Jdk-Spec': javaVersion.toString(),
+                        'Created-By': "Gradle ${gradle.gradleVersion}".toString())
+            }
+            // LICENSE and NOTICE travel with every jar, sources and javadoc included: whoever
+            // receives an artifact also receives the terms it is passed on under.
+            from(rootProject.file('LICENSE')) { into 'META-INF' }
+            from(rootProject.file('NOTICE')) { into 'META-INF' }
+        }
+
+        // The SBOM (CycloneDX, JSON), published as an artifact of its own
+        // (<artifact>-<version>-cyclonedx.json) and signed with the rest of the publication. Direct
+        // BOM: this module's own runtime dependencies, which is what a consumer of the artifact
+        // gets. The tests' libraries are not in it.
+        apply plugin: 'org.cyclonedx.bom'
+        tasks.named('cyclonedxDirectBom') {
+            includeConfigs = ['runtimeClasspath']
+        }
+
+        publishing {
+            publications {
+                mavenJava(MavenPublication) {
+                    artifact(tasks.named('cyclonedxDirectBom').flatMap { it.jsonOutput }) {
+                        classifier = 'cyclonedx'
+                        extension = 'json'
+                    }
+                    pom {
+                        name = project.provider { publishing.publications.mavenJava.artifactId }
+                        // A provider, because the module's own 'description = ...' runs after this.
+                        description.set(project.provider { project.description })
+                        url = 'https://github.com/koryki-java/measures'
+                        licenses {
+                            license {
+                                name = 'The Apache License, Version 2.0'
+                                url = 'https://www.apache.org/licenses/LICENSE-2.0.txt'
+                            }
+                        }
+                        developers {
+                            developer {
+                                id = 'j0hannesz'
+                                name = 'Johannes Zemlin'
+                                email = 'johannes.zemlin@mailbox.org'
+                            }
+                        }
+                        scm {
+                            connection = 'scm:git:https://github.com/koryki-java/measures.git'
+                            developerConnection = 'scm:git:git@github.com:koryki-java/measures.git'
+                            url = 'https://github.com/koryki-java/measures'
+                        }
+                    }
+                }
+            }
+        }
+
+        // Signed only where the keys are set (the release workflow, which checks for them), so
+        // publishToMavenLocal works without keys however it is launched.
+        def signingKey = providers.environmentVariable('SIGNING_KEY').orNull
+        if (signingKey) {
+            // Gradle wants the short key ID: eight hex digits. A fingerprint as gpg prints it (forty
+            // digits, spaced groups, maybe an 0x in front) fails the signing task, and its last eight
+            // digits ARE the short ID, so reduce it here rather than let a pasted secret stop a release.
+            def keyId = providers.environmentVariable('SIGNING_KEY_ID').orNull
+                    ?.replaceAll('\\s', '')
+                    ?.replaceFirst('(?i)^0x', '')
+            if (keyId && keyId.length() > 8) {
+                keyId = keyId.substring(keyId.length() - 8)
+            }
+            def signingPassword = providers.environmentVariable('SIGNING_PASSWORD').orNull
+            signing {
+                if (keyId) {
+                    useInMemoryPgpKeys(keyId, signingKey, signingPassword)
+                } else {
+                    // No ID given: the key signs with its primary key. An unset secret arrives as an
+                    // empty string, not as null.
+                    useInMemoryPgpKeys(signingKey, signingPassword)
+                }
+                sign publishing.publications.mavenJava
+            }
+        }
     }
 }
-
-tasks.named('jar') {
-    manifest {
-        attributes('Automatic-Module-Name': 'ai.koryki.measure')
-    }
-}
-
-// The fixture corpora are read from checkouts of the repositories that own the catalogs, as in
-// koryki-java/core: the test.root of a run is the root of one of them. Two corpora, two tasks:
-//   ./gradlew test        koryki-java/northwind  (-Dtest.root=..., 'test.root' in gradle.properties, or ../northwind)
-//   ./gradlew tpcdsTest   koryki-java/tpcds      (-Dtpcds.root=..., 'tpcds.root' in gradle.properties, or ../tpcds)
-// A golden is written only on request: ./gradlew test tpcdsTest -Dfixtures.write=true
-def corpus = 'fixture/src/main/resources/ai/koryki/fixture'
-def fixtureRoot = { String property, String sibling ->
-    System.getProperty(property)
-            ?: providers.gradleProperty(property).orNull
-            ?: (file(sibling).isDirectory() ? file(sibling).absolutePath : null)
-}
-def withCorpus = { Test task, String root ->
-    task.useJUnitPlatform()
-    task.systemProperty 'fixtures.write', System.getProperty('fixtures.write', 'false')
-    if (root != null) {
-        task.systemProperty 'test.root', root
-        task.systemProperty 'test.corpus', corpus
-        // Without this a changed fixture would leave the test UP-TO-DATE.
-        task.inputs.dir(file(root).toPath().resolve(corpus).toFile())
-                .withPropertyName('corpus')
-                .withPathSensitivity(PathSensitivity.RELATIVE)
-                .optional()
-    }
-    task.testLogging { exceptionFormat 'full' }
-}
-
-test {
-    exclude '**/tpcds/**', '**/scott/**', '**/ossie/**'
-    withCorpus(it, fixtureRoot('test.root', '../northwind'))
-}
-
-tasks.register('tpcdsTest', Test) {
-    description = 'The rewriter against the TPC-DS measures corpus (koryki-java/tpcds).'
-    group = 'verification'
-    testClassesDirs = sourceSets.test.output.classesDirs
-    classpath = sourceSets.test.runtimeClasspath
-    include '**/tpcds/**'
-    withCorpus(it, fixtureRoot('tpcds.root', '../tpcds'))
-}
-
-tasks.register('scottTest', Test) {
-    description = 'The rewriter against the SCOTT measures corpus (koryki-java/scott), and the tests of the Apache Ossie cases and discussions (package ossie).'
-    group = 'verification'
-    testClassesDirs = sourceSets.test.output.classesDirs
-    classpath = sourceSets.test.runtimeClasspath
-    include '**/scott/**', '**/ossie/**'
-    withCorpus(it, fixtureRoot('scott.root', '../scott'))
-    // A checkout of apache/ossie, for the expected.sql of its query cases (-Dossie.root, or 'ossie.root').
-    def ossie = System.getProperty('ossie.root') ?: providers.gradleProperty('ossie.root').orNull
-    if (ossie != null) {
-        systemProperty 'ossie.root', ossie
-    }
-}
-
-tasks.named('check') { dependsOn 'tpcdsTest', 'scottTest' }
 
 // ./gradlew verify: all suites anew, and the record docs/verification/<version>.md. See docs/VERIFICATION.md.
 apply from: 'gradle/verify.gradle'
-
-// The SBOM (CycloneDX, JSON), published as an artifact of its own (<artifact>-<version>-cyclonedx.json)
-// and signed with the rest of the publication. Direct BOM: this module's own runtime dependencies,
-// which is what a consumer of the artifact gets. The tests' libraries are not in it.
-tasks.named('cyclonedxDirectBom') {
-    includeConfigs = ['runtimeClasspath']
-}
-
-publishing {
-    publications {
-        mavenJava(MavenPublication) {
-            from components.java
-            artifact(tasks.named('cyclonedxDirectBom').flatMap { it.jsonOutput }) {
-                classifier = 'cyclonedx'
-                extension = 'json'
-            }
-            artifactId = 'koryki-measures'
-            pom {
-                name = 'koryki-measures'
-                description = project.description
-                url = 'https://github.com/koryki-java/measures'
-                licenses {
-                    license {
-                        name = 'The Apache License, Version 2.0'
-                        url = 'https://www.apache.org/licenses/LICENSE-2.0.txt'
-                    }
-                }
-                developers {
-                    developer {
-                        id = 'j0hannesz'
-                        name = 'Johannes Zemlin'
-                        email = 'johannes.zemlin@mailbox.org'
-                    }
-                }
-                scm {
-                    connection = 'scm:git:https://github.com/koryki-java/measures.git'
-                    developerConnection = 'scm:git:git@github.com:koryki-java/measures.git'
-                    url = 'https://github.com/koryki-java/measures'
-                }
-            }
-        }
-    }
-}
-
-// Signed only where the keys are set (the release workflow, which checks for them), so
-// publishToMavenLocal works without keys however it is launched.
-def signingKey = providers.environmentVariable('SIGNING_KEY').orNull
-if (signingKey) {
-    // Gradle wants the short key ID: eight hex digits. A fingerprint as gpg prints it (forty digits,
-    // spaced groups, maybe an 0x in front) fails the signing task, and its last eight digits ARE the
-    // short ID, so reduce it here rather than let the format of a pasted secret stop a release.
-    def keyId = providers.environmentVariable('SIGNING_KEY_ID').orNull
-            ?.replaceAll('\\s', '')
-            ?.replaceFirst('(?i)^0x', '')
-    if (keyId && keyId.length() > 8) {
-        keyId = keyId.substring(keyId.length() - 8)
-    }
-    def signingPassword = providers.environmentVariable('SIGNING_PASSWORD').orNull
-    signing {
-        if (keyId) {
-            useInMemoryPgpKeys(keyId, signingKey, signingPassword)
-        } else {
-            // No ID given: the key signs with its primary key. An unset secret arrives as an empty
-            // string, not as null.
-            useInMemoryPgpKeys(signingKey, signingPassword)
-        }
-        sign publishing.publications.mavenJava
-    }
-}
