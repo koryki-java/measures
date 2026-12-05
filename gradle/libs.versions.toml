@@ -3,7 +3,7 @@
 # Aligned with koryki-java/core.
 jackson = "3.3.0"
 junit = "6.1.3"
-spotless = "8.11.0"
+spotless = "8.12.0"
 # Writes the SBOM (CycloneDX) that ships next to every published artifact; aligned with koryki-java/core.
 cyclonedx = "3.6.1"
 google-java-format = "1.36.1"
