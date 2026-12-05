@@ -50,10 +50,15 @@ class AggRewriterFixturesTest extends FixturesTest {
     /**
      * The queries named {@code rooted_*} have a domain of their own for every measure; a filter on
      * an order or its customer does not reach the lines of the order (the relation of the lines to
-     * their order lets a filter flow from the line to the order only).
+     * their order lets a filter flow from the line to the order only). {@code rooted_null_group*}
+     * keep every direction at {@code BOTH}.
      */
     @Override
     protected AggRewriter rewriterFor(String name) {
+        // every direction both: the filters and keys flow wherever the links lead
+        if (name.startsWith("rooted_null_group")) {
+            return rewriter.rooted(java.util.Map.of());
+        }
         return name.startsWith("rooted_")
                 ? rewriter.rooted(
                         java.util.Map.of(
