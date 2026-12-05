@@ -403,7 +403,7 @@ NULL for a sum, NULL for a ratio whose divisor is that 0.
 | `rooted_cross_small` | a key and a filter the relation lets nothing reach (direction `NONE`): a CROSS with the six shippers, every order counted in every group, the filter dropped from every measure. Cheap, about 13,000 rows before the `DISTINCT` |
 
 All four ran on SQL Server, PostgreSQL, MariaDB, Oracle, Trino and SQLite with the rows of the DuckDB golden
-(2026-12-05, 24 queries, `skipped="0"`). Snowflake was offline that day and is not run. A ratio is rounded in the
+(2026-12-05, 24 queries, `skipped="0"`), and on Snowflake the same day (24 of 24, `skipped="0"`). A ratio is rounded in the
 query: SQLite and DuckDB differ in the last digit of a double that ends in a 5 (769.9375).
 
 ## What the rewriter refuses
