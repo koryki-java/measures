@@ -49,8 +49,8 @@ class AggRewriterFixturesTest extends FixturesTest {
 
     /**
      * The queries named {@code rooted_*} have a domain of their own for every measure; a filter on
-     * an order does not reach its lines (the relation of the lines to their order lets a filter
-     * flow from the line to the order only).
+     * an order or its customer does not reach the lines of the order (the relation of the lines to
+     * their order lets a filter flow from the line to the order only).
      */
     @Override
     protected AggRewriter rewriterFor(String name) {
