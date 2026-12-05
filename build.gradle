@@ -5,6 +5,7 @@ plugins {
     id 'maven-publish'
     id 'signing'
     alias(libs.plugins.spotless)
+    alias(libs.plugins.cyclonedx)
 }
 
 description = 'koryki measures - named aggregates of the tables of a koryki catalog, kept beside the catalog and not in it'
@@ -145,10 +146,21 @@ tasks.named('check') { dependsOn 'tpcdsTest', 'scottTest' }
 // ./gradlew verify: all suites anew, and the record docs/verification/<version>.md. See docs/VERIFICATION.md.
 apply from: 'gradle/verify.gradle'
 
+// The SBOM (CycloneDX, JSON), published as an artifact of its own (<artifact>-<version>-cyclonedx.json)
+// and signed with the rest of the publication. Direct BOM: this module's own runtime dependencies,
+// which is what a consumer of the artifact gets. The tests' libraries are not in it.
+tasks.named('cyclonedxDirectBom') {
+    includeConfigs = ['runtimeClasspath']
+}
+
 publishing {
     publications {
         mavenJava(MavenPublication) {
             from components.java
+            artifact(tasks.named('cyclonedxDirectBom').flatMap { it.jsonOutput }) {
+                classifier = 'cyclonedx'
+                extension = 'json'
+            }
             artifactId = 'koryki-measures'
             pom {
                 name = 'koryki-measures'
