@@ -53,6 +53,11 @@ that, at read, naming the table.
 }
 ```
 
+Besides the tables the file may say how measures are evaluated: `"domain"` (`shared`, the default, or `rooted`) and
+`"relations"`, the direction a filter travels along a relation of the schema (`both`, `from_to`, `to_from`, `none`),
+read only by the `rooted` domain. They are checked against the schema with the tables. See *A domain for every
+measure* in [REWRITE.md](docs/REWRITE.md).
+
 One entry per table. A table with a qualifier of its own (`Table.qualifier` in the catalog) says it with
 `"qualifier": ["archive"]` next to `table`, so the same table name in two schemas has measures of its
 own. The older form, an object from table name to measures, is still read and never written.
@@ -117,6 +122,11 @@ r.map();        // SourceMap: carries a Range of the rewritten kql() back to the
 Supported: `FIND` queries (also as `WITH` blocks, scalar sub-queries and branches of a set operation) with inner and optional (`+`) links, group keys, `agg` in `FETCH` (also inside scalar
 expressions) and in `AND` conjuncts of `FILTER` (they become `HAVING`), sort and limit, and `ROLLUP` over plain columns. Everything
 else is refused with a reason, never guessed at; see [REWRITE.md](docs/REWRITE.md).
+
+A catalog can give each measure a domain of its own, as Apache Ossie's layer 3 does: `"domain": "rooted"` and, per
+relation, the direction a filter travels along it (`"relations": [{"name": "fk_pet_emp", "filterDirection":
+"from_to"}]`); `rewriter.rooted(Map.of("same_owner", FilterDirection.FROM_TO))` says it in code, and `shared()` is
+the default. See *A domain for every measure* in [REWRITE.md](docs/REWRITE.md).
 
 ## Tests
 

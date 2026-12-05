@@ -59,6 +59,7 @@ public final class MeasureCheck {
      * @throws IllegalArgumentException for the first mistake, naming the table and the measure
      */
     public static void check(Schema schema, MeasureCatalog catalog) {
+        directions(schema, catalog);
         Set<TableIdentifier> listed = new HashSet<>();
         for (TableMeasures entry : catalog.getTables()) {
             TableIdentifier id = Measures.identifier(entry);
@@ -75,6 +76,53 @@ public final class MeasureCheck {
                                 + "': the schema has no such table");
             }
             check(schema, table.get(), entry.getMeasures());
+        }
+    }
+
+    /**
+     * The directions name relations of the schema, each once, and say something: a direction other
+     * than {@code both} on a relation from a table to itself has no meaning, as the table is on
+     * both ends.
+     */
+    private static void directions(Schema schema, MeasureCatalog catalog) {
+        Set<String> seen = new HashSet<>();
+        for (var d : catalog.getRelations()) {
+            if (d.getName() == null || d.getName().isBlank()) {
+                throw new IllegalArgumentException("a relation direction has no name");
+            }
+            String where = "relation '" + d.getName() + "'";
+            if (d.getFilterDirection() == null) {
+                throw new IllegalArgumentException(where + ": it has no filterDirection");
+            }
+            if (!seen.add(lower(d.getName()))) {
+                throw new IllegalArgumentException(where + ": the relation is listed twice");
+            }
+            var relation =
+                    schema.getRelations() == null
+                            ? Optional.<ai.koryki.catalog.schema.Relation>empty()
+                            : schema.getRelations().stream()
+                                    .filter(r -> d.getName().equalsIgnoreCase(r.getName()))
+                                    .findFirst();
+            if (relation.isEmpty()) {
+                throw new IllegalArgumentException(where + ": the schema has no such relation");
+            }
+            var r = relation.get();
+            boolean oneWay =
+                    d.getFilterDirection() == ai.koryki.measure.catalog.FilterDirection.FROM_TO
+                            || d.getFilterDirection()
+                                    == ai.koryki.measure.catalog.FilterDirection.TO_FROM;
+            if (oneWay
+                    && Tables.startIdentifier(r)
+                            .name()
+                            .equalsIgnoreCase(Tables.endIdentifier(r).name())
+                    && Tables.startIdentifier(r)
+                            .qualifier()
+                            .equals(Tables.endIdentifier(r).qualifier())) {
+                throw new IllegalArgumentException(
+                        where
+                                + ": a relation from a table to itself has no one-way direction:"
+                                + " use both or none");
+            }
         }
     }
 

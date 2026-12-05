@@ -48,6 +48,32 @@ class AggRewriterFixturesTest extends FixturesTest {
     }
 
     /**
+     * The queries named {@code rooted_*} have a domain of their own for every measure; a filter on
+     * an order or its customer does not reach the lines of the order (the relation of the lines to
+     * their order lets a filter flow from the line to the order only). {@code rooted_null_group*}
+     * keep every direction at {@code BOTH}.
+     */
+    @Override
+    protected AggRewriter rewriterFor(String name) {
+        // nothing flows along the relation of an order to its shipper: a CROSS with 6 rows
+        if (name.startsWith("rooted_cross_small")) {
+            return rewriter.rooted(
+                    java.util.Map.of(
+                            "fk_orders_shippers", ai.koryki.measure.catalog.FilterDirection.NONE));
+        }
+        // every direction both: the filters and keys flow wherever the links lead
+        if (name.startsWith("rooted_null_group")) {
+            return rewriter.rooted(java.util.Map.of());
+        }
+        return name.startsWith("rooted_")
+                ? rewriter.rooted(
+                        java.util.Map.of(
+                                "fk_order_details_orders",
+                                ai.koryki.measure.catalog.FilterDirection.FROM_TO))
+                : rewriter;
+    }
+
+    /**
      * A query whose links all lead to one row of the other table needs no layers: the plain query
      * gives the same rows. One that can multiply the rows of the measure's table keeps them.
      */

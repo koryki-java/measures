@@ -124,14 +124,15 @@ The spike test was a copy of each module's Northwind engine test; it is not kept
 
 ## Open points
 
-1. **Types.** Done: the padding takes the type of a measure from its concept (`typeFamily`), and for a measure
-   without one from the type core infers for its expression (a probe query through the rewriter and
-   `KQLTranspiler`; a declared concept that disagrees is refused). Typed NULL spellings exist for the seven families
-   (`to_integer`, `to_decimal(NULL, 18, 4)`, `to_text(to_integer(NULL))`, `to_date`, `to_timestamp`, `to_boolean`).
-   Only integer and decimal were run on the dialects; whether `to_decimal(NULL, 18, 4)` changes the declared
-   precision of a DECIMAL result is not checked.
-2. **Dialects.** All seven ran the Northwind corpus on 2026-11-28 (below), the derived and the joined measure
-   included. The SCOTT and TPC-DS corpora are DuckDB only: their data is not on the other servers.
+1. **Types.** The shared domain pads a union with a typed NULL of the measure's type: its concept
+   (`typeFamily`), else the type core derives for its expression (`typeOf`, a probe query through the rewriter; never a
+   guess from a function name). A declared concept that disagrees is refused (`checkDeclaredType`). Typed NULL
+   spellings exist for the integer, decimal, float, text, date, timestamp and boolean families (`to_integer`,
+   `to_decimal(NULL, 18, 4)`, `to_text(to_integer(NULL))`, `to_date`, `to_timestamp`, `to_boolean`). Only integer and
+   decimal were run on the dialects; whether `to_decimal(NULL, 18, 4)` changes the declared precision of a DECIMAL
+   result is not checked. `rooted()` pads with the measure over no rows instead (above), which needs no type;
+   that sub-query in a `UNIONALL` branch was run on DuckDB only.
+2. **Dialects.** All seven ran the Northwind corpus on 2026-11-28 (below), the derived and the joined measure included. The SCOTT and TPC-DS corpora are DuckDB only: their data is not on the other servers.
 3. **Identity must be reachable.** Done: a measure whose key column is not an attribute of the entity is refused
    with that reason; a table without a primary key is refused where the layers are needed (it is read in the plain form).
 4. **Not tried:** filters, HAVING, ordering and limit on dialects other than DuckDB; large data (each
@@ -298,6 +299,78 @@ dialects, same rows as the layers). Not covered:
 a to-many join, which would need an identity made of the keys of both tables (a composite one) and a count of each
 row of the measure's table, not of the joined rows. It is refused at present, not guessed.
 
+## A domain for every measure (`rooted()`)
+
+By default every layer holds the **whole** source graph of the query, so all measures are evaluated over
+the same rows, and the links the author wrote (`+`, inner) say which rows are kept. Apache Ossie's layer 3
+gives each measure a domain of its own instead: left joins starting at the measure's table, and a filter
+reaches a measure only along a relationship that lets it. `AggRewriter.rooted(Map<String, FilterDirection>)`
+is that, as an opt-in variant like `layered()` and `flat()`. The default is unchanged, and so is every golden.
+
+The author writes the shape (which tables, which links); the directions say the rest. A direction belongs
+to a **relation** of the schema, and is relative to it: it starts at the table with the foreign key (Ossie's
+`from`, the many side). `both` is the default. Where it is said:
+
+- **In the measure catalog** (`measures.json`), the file that is kept beside `db.json`: `"domain": "rooted"`
+  and a `relations` list, one entry per relation. The plain `new AggRewriter(schema, model, measures)` reads
+  them, so a dataset that builds its rewriter from the catalog (demosrv does) needs no other setting. A file
+  that says nothing is `shared`, as before. The loader refuses a relation the schema does not have, one
+  listed twice, a missing direction, and a one-way direction on a relation from a table to itself.
+
+  ```json
+  { "domain": "rooted",
+    "relations": [ { "name": "fk_pet_emp", "filterDirection": "from_to" } ],
+    "tables": [ ... ] }
+  ```
+
+- **By the caller**, `rooted(Map)`: the name of a relation, or of a link of the model that follows one, and
+  its direction. It replaces what the catalog says, which is how the four models of the thread are run
+  against one catalog. An unknown name is refused when the rewriter is made, not ignored.
+  `shared()` is the default domain whatever the catalog says.
+
+A direction applies to the relation, so it does not matter whether a query names the link (`VIA same_owner`)
+or leaves it out. A link that could follow several relations (two between the same tables, no `VIA`) is
+refused only if their directions differ.
+
+For the layer of a measure on alias `h`, and every other alias `x` that a group key or a row filter reads,
+along the path from `h` to `x`:
+
+| `x` is read by | the filter can flow `x` to `h` | the layer gets |
+|---|---|---|
+| a filter | yes | the path as inner links, the filter in WHERE: it restricts the rows of `h` |
+| a key only | yes | the path as optional links from `h`: a row without a partner stays, in a NULL group |
+| a key only | no | `h CROSS x`: every row of `h` in every group |
+| a filter | no | the filter is left out of this layer |
+
+The measure is the root, so its own rows are never lost to a join: `emp_count` of "managers and their
+pets" is 3 whichever way the pets are linked. Julian Hyde's models B, E, P and N (2026-11-28, EMP and
+PET) are four direction maps for one relationship, with one query text per question: all sixteen cells
+equal his tables except the president in Q3 under P and N, which this gives as a group (a pet counted in
+every group of `emp.job` has every job in front of it; the thread's table lists four). `RootedDomainTest`
+runs them. The shared graph cannot give the cells of P and N in Q1: with the pets written first the
+employee layer holds only the owners, 1 manager, not 3 (`fd_q1_pet_first_left`).
+
+```
+Q1, model P (filter on emp reaches nothing but emp's own measure)
+aggd1 AS (FIND emp e FILTER e.job = 'MANAGER' FETCH DISTINCT e.empno i1), ...
+aggd2 AS (FIND pet p FETCH DISTINCT p.pname i1), ...
+```
+
+Refused, with a reason, as Ossie throws on what is ambiguous: a `FULL` or `CROSS` link, a link with its
+columns written out (it names no relationship, so there is no direction), a source that is not an entity, a
+correlated sub-query, a relationship that starts and ends at the same table with a one-way direction, two
+relationships between two tables with different directions and no `VIA`, an alias not linked to the
+measure's table, and a filter that reads more than one table (`e.job = 'MANAGER' OR p.species = 'CAT'`: on an
+inner link it would lose the rows with no partner; write one filter for each table, joined with `AND`).
+The plain form is not used: every query gets layers. A direction along a path that has several links is
+`BOTH` only if every link says so.
+
+A group that one layer has no rows for gets, from that layer, what the measure is over no rows: the
+rewriter asks the database, as `(FIND aggd2 x FILTER FALSE FETCH <the measure's expression>)`. That is 0 for
+a `count`, NULL for a `sum`, and whatever a `coalesce` or a ratio makes of them, with no list of aggregate
+functions and no type to write. The shared domain does not need it: there every layer has every group and the
+merge overwrites the padding, so it stays a typed NULL (see Open points, 1).
+
 ## The corpus on every dialect
 
 The rewritten KQL of the Northwind corpus (`expected/kql/measures/rewrite/*.kql`, 14 queries) is run by
@@ -316,6 +389,22 @@ data in DuckDB only, so the derived and the joined measures are also in the Nort
 `joined_measure`: `order_details.revenue_per_order` and `order_details.beverage_revenue`). With these two the corpus is
 16 queries, and all 16 pass on SQL Server, Snowflake, PostgreSQL, MariaDB, Oracle, Trino and SQLite (2026-11-28; the
 rows equal the DuckDB rows).
+
+Four queries of the Northwind corpus have the domain of `rooted()` (the northwind test class picks them by their name
+prefix, `FixturesTest.rewriterFor`; a filter on an order or customer does not reach the lines of the order). Their layers
+differ, so a group has no row in one layer and the union pads it with the measure over no rows: `0` for the order count,
+NULL for a sum, NULL for a ratio whose divisor is that 0.
+
+| Query | What it adds |
+|---|---|
+| `rooted_left_flow` | the key reached by a left link (`o VIA same_order + od`), the German orders against all lines, and a derived ratio over a padded 0 |
+| `rooted_rollup` | the same domains with ROLLUP: padding in the per-product grouping set, and a total row |
+| `rooted_null_group` | a key behind two left links (`o`, `e`, `m`): the 96 orders of the employee who reports to nobody form the NULL group, which an inner link drops. No extra data is needed: the self relation `reports_to` gives a row without a partner |
+| `rooted_cross_small` | a key and a filter the relation lets nothing reach (direction `NONE`): a CROSS with the six shippers, every order counted in every group, the filter dropped from every measure. Cheap, about 13,000 rows before the `DISTINCT` |
+
+All four ran on SQL Server, PostgreSQL, MariaDB, Oracle, Trino and SQLite with the rows of the DuckDB golden
+(2026-12-05, 24 queries, `skipped="0"`), and on Snowflake the same day (24 of 24, `skipped="0"`). A ratio is rounded in the
+query: SQLite and DuckDB differ in the last digit of a double that ends in a 5 (769.9375).
 
 ## What the rewriter refuses
 

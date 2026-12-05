@@ -28,6 +28,14 @@ public final class MeasureCopy {
 
     public static MeasureCatalog deepCopy(MeasureCatalog catalog) {
         MeasureCatalog copy = new MeasureCatalog();
+        copy.setDomain(catalog.getDomain());
+        catalog.getRelations()
+                .forEach(
+                        r ->
+                                copy.getRelations()
+                                        .add(
+                                                new ai.koryki.measure.catalog.RelationDirection(
+                                                        r.getName(), r.getFilterDirection())));
         for (TableMeasures entry : catalog.getTables()) {
             TableMeasures c = new TableMeasures();
             c.setTable(entry.getTable());
