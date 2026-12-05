@@ -390,7 +390,7 @@ data in DuckDB only, so the derived and the joined measures are also in the Nort
 16 queries, and all 16 pass on SQL Server, Snowflake, PostgreSQL, MariaDB, Oracle, Trino and SQLite (2026-11-28; the
 rows equal the DuckDB rows).
 
-Five queries of the Northwind corpus have the domain of `rooted()` (the northwind test class picks them by their name
+Four queries of the Northwind corpus have the domain of `rooted()` (the northwind test class picks them by their name
 prefix, `FixturesTest.rewriterFor`; a filter on an order or customer does not reach the lines of the order). Their layers
 differ, so a group has no row in one layer and the union pads it with the measure over no rows: `0` for the order count,
 NULL for a sum, NULL for a ratio whose divisor is that 0.
@@ -401,10 +401,9 @@ NULL for a sum, NULL for a ratio whose divisor is that 0.
 | `rooted_rollup` | the same domains with ROLLUP: padding in the per-product grouping set, and a total row |
 | `rooted_null_group` | a key behind two left links (`o`, `e`, `m`): the 96 orders of the employee who reports to nobody form the NULL group, which an inner link drops. No extra data is needed: the self relation `reports_to` gives a row without a partner |
 | `rooted_cross_small` | a key and a filter the relation lets nothing reach (direction `NONE`): a CROSS with the six shippers, every order counted in every group, the filter dropped from every measure. Cheap, about 13,000 rows before the `DISTINCT` |
-| `rooted_filter_does_not_reach_lines` | a key reached by `CROSS`, which is the rule of `rooted()` and not a cheap query: about 1.8 million rows before the `DISTINCT` |
 
-All five ran on SQL Server, PostgreSQL, MariaDB, Oracle, Trino and SQLite with the rows of the DuckDB golden
-(2026-12-05, 25 queries, `skipped="0"`). Snowflake was offline that day and is not run. A ratio is rounded in the
+All four ran on SQL Server, PostgreSQL, MariaDB, Oracle, Trino and SQLite with the rows of the DuckDB golden
+(2026-12-05, 24 queries, `skipped="0"`). Snowflake was offline that day and is not run. A ratio is rounded in the
 query: SQLite and DuckDB differ in the last digit of a double that ends in a 5 (769.9375).
 
 ## What the rewriter refuses
