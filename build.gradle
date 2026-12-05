@@ -122,6 +122,9 @@ tasks.register('scottTest', Test) {
 
 tasks.named('check') { dependsOn 'tpcdsTest', 'scottTest' }
 
+// ./gradlew verify: all suites anew, and the record docs/verification/<version>.md. See docs/VERIFICATION.md.
+apply from: 'gradle/verify.gradle'
+
 publishing {
     publications {
         mavenJava(MavenPublication) {
