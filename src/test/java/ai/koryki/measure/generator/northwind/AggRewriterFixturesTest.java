@@ -55,6 +55,12 @@ class AggRewriterFixturesTest extends FixturesTest {
      */
     @Override
     protected AggRewriter rewriterFor(String name) {
+        // nothing flows along the relation of an order to its shipper: a CROSS with 6 rows
+        if (name.startsWith("rooted_cross_small")) {
+            return rewriter.rooted(
+                    java.util.Map.of(
+                            "fk_orders_shippers", ai.koryki.measure.catalog.FilterDirection.NONE));
+        }
         // every direction both: the filters and keys flow wherever the links lead
         if (name.startsWith("rooted_null_group")) {
             return rewriter.rooted(java.util.Map.of());
