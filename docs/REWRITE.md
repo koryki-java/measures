@@ -390,6 +390,13 @@ data in DuckDB only, so the derived and the joined measures are also in the Nort
 16 queries, and all 16 pass on SQL Server, Snowflake, PostgreSQL, MariaDB, Oracle, Trino and SQLite (2026-11-28; the
 rows equal the DuckDB rows).
 
+`rooted_filter_does_not_reach_lines` (2026-12-05) is the corpus's one query with the domain of `rooted()` (the northwind
+test class picks it by its name prefix, `FixturesTest.rewriterFor`). Its layers differ, so a country has no row in one
+layer and the union pads it with the measure over no rows: `0` for the order count, NULL for the sum. It ran on SQL
+Server, PostgreSQL, MariaDB, Oracle, Trino and SQLite with the rows of the DuckDB golden (`skipped="0"`). Snowflake was
+offline that day and is not run. The query crosses orders with order lines (one layer reaches the country only by a
+CROSS), which is the rule of `rooted()` and not a cheap query: about 1.8 million rows before the `DISTINCT`.
+
 ## What the rewriter refuses
 
 `FETCH DISTINCT` with `ROLLUP`,

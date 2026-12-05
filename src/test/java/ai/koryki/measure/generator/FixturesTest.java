@@ -68,6 +68,15 @@ public abstract class FixturesTest {
     /** The rewriter for the catalog the corpus is about. */
     protected abstract AggRewriter rewriter();
 
+    /**
+     * The rewriter for one query of the corpus, by its name. The corpus's own, unless a corpus
+     * needs another domain for some of its queries (a {@code rooted_*} query, see {@link
+     * AggRewriter#rooted}).
+     */
+    protected AggRewriter rewriterFor(String name) {
+        return rewriter();
+    }
+
     /** An engine over the database the corpus is about. */
     protected abstract Engine<HeaderInfo, ListWithSqlResult<HeaderInfo>> engine();
 
@@ -112,7 +121,7 @@ public abstract class FixturesTest {
         Path root = Fixtures.queries(schema);
         String name = strip(root.relativize(file).toString());
         String kql = Files.readString(file);
-        Rewritten r = rewriter().rewrite(kql);
+        Rewritten r = rewriterFor(name).rewrite(kql);
 
         if (name.startsWith("invalid")) {
             assertFalse(r.ok(), name + " must be refused");
@@ -152,7 +161,7 @@ public abstract class FixturesTest {
 
         // The compact form: blocks a measure passes through expanded into one query. The rows are
         // the same; where the SQL differs, it has a golden of its own.
-        Rewritten flat = rewriter().flat().rewrite(kql);
+        Rewritten flat = rewriterFor(name).flat().rewrite(kql);
         assertTrue(flat.ok(), () -> name + " was refused flat: " + flat.violations());
         if (!flat.kql().equals(r.kql())) {
             assertEquals(rows(r.kql(), name), rows(flat.kql(), name), name + ": flat differs");
@@ -195,7 +204,7 @@ public abstract class FixturesTest {
     }
 
     private void sameRowsAsLayers(String name, String kql, String shortcut) {
-        sameRowsAsLayers(rewriter(), name, kql, shortcut);
+        sameRowsAsLayers(rewriterFor(name), name, kql, shortcut);
     }
 
     private void sameRowsAsLayers(AggRewriter rewriter, String name, String kql, String shortcut) {
