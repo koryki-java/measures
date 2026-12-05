@@ -3,6 +3,7 @@ plugins {
     // public signatures take and return its classes.
     id 'java-library'
     id 'maven-publish'
+    id 'signing'
     alias(libs.plugins.spotless)
 }
 
@@ -58,6 +59,25 @@ spotless {
 tasks.withType(Jar).configureEach {
     from('LICENSE') { into 'META-INF' }
     from('NOTICE') { into 'META-INF' }
+}
+
+tasks.withType(Jar).configureEach {
+    manifest {
+        // Nothing here comes from the machine that builds: no Built-By, no host, no build timestamp,
+        // so two builds of one commit do not differ byte for byte.
+        def artifact = project.provider { publishing.publications.mavenJava.artifactId }
+        attributes(
+                'Implementation-Title': artifact,
+                'Implementation-Version': project.version.toString(),
+                'Implementation-Vendor': 'koryki',
+                'Specification-Title': artifact,
+                // major.minor only: a '-SNAPSHOT' would make Package.isCompatibleWith throw.
+                'Specification-Version': project.version.toString()
+                        .replaceFirst('[-+].*$', '').split('\\.').take(2).join('.'),
+                'Specification-Vendor': 'koryki',
+                'Build-Jdk-Spec': '21',
+                'Created-By': "Gradle ${gradle.gradleVersion}".toString())
+    }
 }
 
 tasks.named('jar') {
@@ -154,5 +174,31 @@ publishing {
                 }
             }
         }
+    }
+}
+
+// Signed only where the keys are set (the release workflow, which checks for them), so
+// publishToMavenLocal works without keys however it is launched.
+def signingKey = providers.environmentVariable('SIGNING_KEY').orNull
+if (signingKey) {
+    // Gradle wants the short key ID: eight hex digits. A fingerprint as gpg prints it (forty digits,
+    // spaced groups, maybe an 0x in front) fails the signing task, and its last eight digits ARE the
+    // short ID, so reduce it here rather than let the format of a pasted secret stop a release.
+    def keyId = providers.environmentVariable('SIGNING_KEY_ID').orNull
+            ?.replaceAll('\\s', '')
+            ?.replaceFirst('(?i)^0x', '')
+    if (keyId && keyId.length() > 8) {
+        keyId = keyId.substring(keyId.length() - 8)
+    }
+    def signingPassword = providers.environmentVariable('SIGNING_PASSWORD').orNull
+    signing {
+        if (keyId) {
+            useInMemoryPgpKeys(keyId, signingKey, signingPassword)
+        } else {
+            // No ID given: the key signs with its primary key. An unset secret arrives as an empty
+            // string, not as null.
+            useInMemoryPgpKeys(signingKey, signingPassword)
+        }
+        sign publishing.publications.mavenJava
     }
 }
