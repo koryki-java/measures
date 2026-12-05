@@ -2,7 +2,7 @@
 
 All notable changes to this project are documented here.
 
-## [0.5.0] - unreleased
+## [0.5.0] - 2026-12-05
 
 The first release. Named aggregates of the tables of a koryki catalog, and a rewriter that turns KQL
 with `agg()` into plain KQL.
